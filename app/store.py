@@ -3,8 +3,10 @@
 import re
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from app.config import ServiceError, Settings
-from app.models import BaseResume, Result
+from app.models import BaseResume, Result, ResultSummary
 
 
 def slug(label: str) -> str:
@@ -55,9 +57,39 @@ class Store:
         )
         (folder / "resume.pdf").write_bytes(pdf)
 
+    def list_results(self, limit: int = 30) -> list[ResultSummary]:
+        """The newest first."""
+        jobs = sorted(
+            self.results.glob("*/job.txt"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        found = []
+        for job in jobs[:limit]:
+            try:
+                result = self.load_result(job.parent.name)
+            except ServiceError:
+                continue
+            first_line = job.read_text(encoding="utf-8").strip().split("\n")[0]
+            found.append(
+                ResultSummary(
+                    id=result.id,
+                    title=result.job_title or first_line[:80],
+                    base_resume_id=result.selection.base_resume_id,
+                    score=result.ats.total,
+                    created=job.stat().st_mtime,
+                )
+            )
+        return found
+
     def load_result(self, result_id: str) -> Result:
         path = self.result_file(result_id, "result.json")
-        return Result.model_validate_json(path.read_text(encoding="utf-8"))
+        try:
+            return Result.model_validate_json(path.read_text(encoding="utf-8"))
+        except ValidationError as error:
+            raise ServiceError(
+                "An older version of the app made this result. Tailor it again.", 410
+            ) from error
 
     def result_file(self, result_id: str, name: str) -> Path:
         path = self.results / result_id / name

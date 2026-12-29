@@ -125,6 +125,15 @@ class Usage(BaseModel):
     output_tokens: int
 
 
+class ResultSummary(BaseModel):
+    id: str
+    title: str
+    base_resume_id: str
+    score: int
+    created: float
+    """Seconds since 1970."""
+
+
 class Result(BaseModel):
     id: str
     selection: Selection

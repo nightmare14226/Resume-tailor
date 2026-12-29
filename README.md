@@ -49,6 +49,8 @@ Each base resume is one JSON file in `data/base_resumes/`, and that file is what
 | `prompts/tailoring.md` | The tailoring prompt. Edits apply to the next resume. |
 | `app/selector.py` | The Jev call |
 | `app/writer.py` | The Claude calls |
+| `app/login.py` | Sign-in with the app's password. It is off until `APP_PASSWORD` is set. |
+| `app/static/` | The pages |
 | `app/ats.py` | Keyword matching, the headline and the ATS score. The word tables at the top are safe to extend. |
 | `app/checks.py` | The match check and the truth check |
 | `app/resume.html`, `app/pdf.py` | The resume layout and PDF |
@@ -60,8 +62,8 @@ Each base resume is one JSON file in `data/base_resumes/`, and that file is what
 `render.yaml` describes a paid web service with a 1 GB disk for the resumes and results.
 
 1. In the Render dashboard, choose **New > Blueprint** and pick this repository. Enter the two API keys when it asks.
-2. When the service is live, copy `APP_PASSWORD` from its **Environment** page. Open the address and enter it. The user name can be anything.
-3. Under **Base resumes**, add each JSON file from your own `data/base_resumes/`. They are not in the repository.
+2. When the service is live, copy `APP_PASSWORD` from its **Environment** page. Open the address and sign in with it.
+3. On **Base resumes**, add each JSON file from your own `data/base_resumes/`. They are not in the repository.
 
 The copy on Render and the one on your computer do not share resumes or results.
 

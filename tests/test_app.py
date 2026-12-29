@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
-from app import main, writer
+from app import login, main, writer
 from app.config import Settings
 from app.models import Selection
 from app.store import Store
@@ -251,15 +251,75 @@ def test_skills_are_added_only_on_the_candidates_word(web, monkeypatch, java_bas
     assert again["on_your_word"] == ["Agile"]
 
 
-def test_password_guards_everything_but_the_health_check(web, monkeypatch):
-    monkeypatch.setattr(main.settings, "app_password", "correct horse é")
-    for path in ("/", "/api/base-resumes", "/docs", "/openapi.json"):
-        assert web.get(path).status_code == 401
-        assert web.get(path, auth=("me", "wrong")).status_code == 401
-        assert web.get(path, auth=("me", "correct horse é")).status_code == 200
-    for header in ("Basic !!", "Basic", "Bearer x", "Basic OnR5cG8="):
-        assert web.get("/", headers={"authorization": header}).status_code == 401
-    assert web.get("/healthz").text == "ok"
+PASSWORD = "correct horse é"
+
+
+@pytest.fixture
+def locked(web, monkeypatch):
+    monkeypatch.setattr(main.settings, "app_password", PASSWORD)
+    login._wrong.clear()
+    web.follow_redirects = False
+    return web
+
+
+def test_nothing_but_the_sign_in_page_opens_without_the_password(locked):
+    page = {"accept": "text/html"}
+    for path in ("/", "/docs", "/api/results", "/static/app.js", "/static/index.html"):
+        assert locked.get(path).status_code == 401
+        assert locked.get(path, headers=page).headers["location"] == "/login"
+    assert locked.post("/api/tailor", json={}).status_code == 401
+    assert locked.get("/healthz").text == "ok"
+    for path in ("/static/app.css", "/static/icon.svg", "/static/login.js"):
+        assert locked.get(path).status_code == 200
+
+
+def test_sign_in_and_out(locked):
+    assert "Password" in locked.get("/login").text
+    wrong = locked.post("/login", data={"password": "<b>no"})
+    assert wrong.status_code == 401 and "not right" in wrong.text
+    assert "<b>no" not in wrong.text and "set-cookie" not in wrong.headers
+
+    right = locked.post("/login", data={"password": PASSWORD})
+    assert right.status_code == 303 and right.headers["location"] == "/"
+    assert "httponly" in right.headers["set-cookie"].lower()
+    assert locked.get("/").status_code == 200
+    assert locked.get("/login").headers["location"] == "/"
+    assert locked.get("/api/status").json()["sign_out"]
+
+    assert locked.post("/logout").status_code == 204
+    assert locked.get("/api/results").status_code == 401
+
+
+def test_only_a_fresh_cookie_for_this_password_counts(monkeypatch):
+    cookie = login.new_session(PASSWORD)
+    assert login.is_signed_in(cookie, PASSWORD)
+    assert not login.is_signed_in(cookie, "another password")
+    expires, signature = cookie.split(".")
+    for bad in ("", ".", "é.é", expires, f"{int(expires) + 9}.{signature}"):
+        assert not login.is_signed_in(bad, PASSWORD)
+    now = login.time.time()
+    monkeypatch.setattr(login.time, "time", lambda: now + login.LASTS + 1)
+    assert not login.is_signed_in(cookie, PASSWORD)
+
+
+def test_guessing_the_password_is_stopped(locked):
+    for _ in range(login.MAX_WRONG):
+        assert locked.post("/login", data={"password": "guess"}).status_code == 401
+    assert locked.post("/login", data={"password": PASSWORD}).status_code == 429
+
+
+def test_recent_results_skip_those_from_an_older_version(web, monkeypatch):
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(GOOD))
+    made = web.post("/api/tailor", json={"job_description": JD}).json()
+    old = main.settings.data_dir / "results" / ("0" * 32)
+    old.mkdir()
+    (old / "job.txt").write_text("Old job")
+    (old / "result.json").write_text('{"id": "1"}')
+    [recent] = web.get("/api/results").json()
+    assert (recent["id"], recent["title"]) == (made["id"], "Senior Java Engineer")
+    assert recent["score"] == made["ats"]["total"]
+    assert web.get(f"/api/results/{made['id']}").json() == made
+    assert web.get(f"/api/results/{old.name}").status_code == 410
 
 
 def test_other_websites_cannot_send_changes(web):

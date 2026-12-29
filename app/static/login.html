@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in | Resume Tailor</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/app.css">
+<body class="signin">
+<main>
+  <div class="brand"><img src="/static/icon.svg" alt="">Resume Tailor</div>
+  <form class="card" method="post" action="/login">
+    <h1>Sign in</h1>
+    <p class="soft">Enter the password for this app.</p>
+    <div class="fields">
+      <input type="text" name="username" value="owner" autocomplete="username" hidden>
+      <div>
+        <label for="password">Password</label>
+        <div class="secret">
+          <input id="password" name="password" type="password" autocomplete="current-password" required autofocus{% if error %} aria-invalid="true" aria-describedby="error"{% endif %}>
+          <button id="reveal" class="link" type="button" aria-controls="password" hidden>Show</button>
+        </div>
+      </div>
+      {% if error %}<p id="error" class="notice bad" role="alert">{{ error }}</p>{% endif %}
+      <button class="button">Sign in</button>
+      <p class="soft small">You stay signed in on this device for 7 days.</p>
+    </div>
+  </form>
+</main>
+<script src="/static/login.js"></script>
+</body>
+</html>

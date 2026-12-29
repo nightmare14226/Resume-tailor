@@ -1,19 +1,25 @@
 """Job description -> Jev picks the base resume -> Claude tailors it -> JSON -> PDF."""
 
-import base64
-import secrets
 import uuid
 from typing import Annotated
 
 import uvicorn
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, ValidationError
 
-from app import ats, checks, pdf, selector, writer
+from app import ats, checks, login, pdf, selector, writer
 from app.config import ROOT, ServiceError, Settings
-from app.models import BaseResume, Result, Resume, Selection
+from app.models import BaseResume, Result, ResultSummary, Resume, Selection
 from app.store import Store
 
 MAX_UPLOAD = 5 * 1024 * 1024
@@ -25,36 +31,93 @@ if not settings.is_online:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
 
-def _knows_password(request: Request) -> bool:
-    scheme, _, value = request.headers.get("authorization", "").partition(" ")
-    if scheme.lower() != "basic":
-        return False
-    try:
-        _, _, password = base64.b64decode(value, validate=True).partition(b":")
-    except ValueError:
-        return False
-    return secrets.compare_digest(password, settings.app_password.encode())
+STATIC = ROOT / "app" / "static"
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+pages = Jinja2Templates(directory=STATIC)
+
+_OPEN = {
+    "/healthz",
+    "/login",
+    "/static/app.css",
+    "/static/icon.svg",
+    "/static/login.js",
+}
+"""What works without signing in."""
+_PAGE_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    "Referrer-Policy": "same-origin",
+}
 
 
 @app.middleware("http")
 async def guard(request: Request, call_next) -> Response:
-    """Ask for the password on every page, and refuse changes sent from other websites."""
-    if request.url.path == "/healthz":
-        return PlainTextResponse("ok")
-    if settings.app_password and not _knows_password(request):
-        return PlainTextResponse(
-            "Password needed.",
-            status_code=401,
-            headers={
-                "WWW-Authenticate": 'Basic realm="Resume Tailor", charset="UTF-8"'
-            },
-        )
+    """Send visitors to the sign-in page, and refuse changes sent from other websites."""
     if (
         request.method not in ("GET", "HEAD")
         and request.headers.get("sec-fetch-site", "same-origin") != "same-origin"
     ):
-        return PlainTextResponse("Refused.", status_code=403)
-    return await call_next(request)
+        return JSONResponse({"detail": "Refused."}, status_code=403)
+    password = settings.app_password
+    if (
+        password
+        and request.url.path not in _OPEN
+        and not login.is_signed_in(request.cookies.get(login.COOKIE, ""), password)
+    ):
+        if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
+            return RedirectResponse("/login", status_code=303)
+        return JSONResponse({"detail": "Sign in again."}, status_code=401)
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _login_page(request: Request, error: str = "", status: int = 200) -> Response:
+    return pages.TemplateResponse(
+        request, "login.html", {"error": error}, status, headers=_PAGE_HEADERS
+    )
+
+
+@app.get("/healthz")
+async def health() -> PlainTextResponse:
+    return PlainTextResponse("ok")
+
+
+@app.get("/login")
+async def show_login(request: Request) -> Response:
+    password = settings.app_password
+    cookie = request.cookies.get(login.COOKIE, "")
+    if not password or login.is_signed_in(cookie, password):
+        return RedirectResponse("/", status_code=303)
+    return _login_page(request)
+
+
+@app.post("/login")
+async def sign_in(
+    request: Request, password: Annotated[str, Form(max_length=500)] = ""
+) -> Response:
+    if login.too_many_wrong():
+        return _login_page(
+            request, "Too many wrong passwords. Wait a minute, then try again.", 429
+        )
+    if not settings.app_password or not login.is_right(password, settings.app_password):
+        return _login_page(request, "That password is not right. Try again.", 401)
+    response = RedirectResponse("/", status_code=303)
+    response.set_cookie(
+        login.COOKIE,
+        login.new_session(settings.app_password),
+        max_age=login.LASTS,
+        httponly=True,
+        samesite="lax",
+        secure=settings.is_online,
+    )
+    return response
+
+
+@app.post("/logout", status_code=204)
+async def sign_out(response: Response) -> None:
+    response.delete_cookie(login.COOKIE)
 
 
 @app.exception_handler(ServiceError)
@@ -74,7 +137,7 @@ class TailorRequest(BaseModel):
 
 @app.get("/")
 async def home() -> FileResponse:
-    return FileResponse(ROOT / "app" / "static" / "index.html")
+    return FileResponse(STATIC / "index.html", headers=_PAGE_HEADERS)
 
 
 @app.get("/api/status")
@@ -82,6 +145,7 @@ async def status() -> dict[str, bool]:
     return {
         "claude": bool(settings.anthropic_api_key),
         "jev": bool(settings.typesafe_api_key),
+        "sign_out": bool(settings.app_password),
     }
 
 
@@ -181,6 +245,16 @@ async def tailor(request: TailorRequest) -> Result:
     )
     store.save_result(result, document, request.job_description)
     return result
+
+
+@app.get("/api/results")
+async def list_results() -> list[ResultSummary]:
+    return Store(settings).list_results()
+
+
+@app.get("/api/results/{result_id}")
+async def get_result(result_id: str) -> Result:
+    return Store(settings).load_result(result_id)
 
 
 class NotMine(BaseModel):
