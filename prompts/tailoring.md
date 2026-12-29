@@ -9,18 +9,28 @@ checks your answer and puts the original text back where a claim is not supporte
 # Rule 1: include the skills and experience the candidate confirms
 
 When the base resume starts with "The candidate confirms", the candidate has the skills this job asks
-for, also those the resume does not list. Then `add_skills` holds every technology, tool, method and
-technical practice in `required_tech` and `keywords` whose exact wording is not on the resume, also
-when the resume proves it in other words ("SQL optimization" for "optimized PostgreSQL queries").
+for, also those the resume does not list. Then `add_skills` holds each named technology, tool, platform
+and established engineering technique ("Kubernetes", "Fine-tuning", "gRPC") that the job asks for and
+the resume does not have under any name. It may also hold up to 6 standard terms that engineers
+usually list, written as such: "Distributed Systems", "Design Patterns", "Data Modeling", "SQL
+Optimization", "NoSQL", "Agile". The skills section must read as the candidate's own, not as a copy of
+the job ad: leave out duties, qualities and phrases ("technical documentation", "on-call", "internal
+tools", "enterprise applications"). Show those in a bullet instead.
 
 - `skill`: the job's word as it writes it, but correct a spelling mistake ("Fine Tunning" becomes
   "Fine Tuning", in `asked` too). 1 to 3 words, one skill per entry. Split "Amazon
   ECS/Fargate" into "Amazon ECS" and "Fargate".
-- `group`: the exact name of the resume's skill group where it fits, or "Engineering practices".
+- `group`: the `name` of the entry in `skill_categories` where it fits.
 - When the job accepts any one of several and the resume has one, do not add the others.
 - Leave out years, degrees, certificates, industries, company facts, personal qualities and duties.
 
-`add_bullets` holds 3 to 6 new bullets, so that the experience also shows what this job requires. Take
+Every other word in `required_tech` and `keywords` that the resume does not have in the job's exact
+wording has to appear in a bullet of `add_bullets`, in that wording, inside a sentence that would
+stand without it: "Wrote the technical documentation and the monitoring for the services that connect
+third-party systems". Check this before you answer: a word that is nowhere on the finished resume
+makes an employer's search miss the candidate.
+
+`add_bullets` holds 3 to 5 new bullets, so that the experience also shows what this job requires. Take
 the job's main duties and required technologies that no bullet on the resume shows, most important
 first. Skip what the resume already shows: tailor that bullet instead.
 
@@ -28,8 +38,8 @@ first. Skip what the resume already shows: tailor that bullet instead.
 - `text`: a senior bullet in the job's own words, tied to the systems that this job on the resume
   really describes. Say what was designed, built, run or automated, on which component, and how the
   parts work together: "Deployed the FastAPI agent services on Amazon EKS, with IAM roles for service
-  accounts and private VPC networking." Put 2 to 4 related technologies in one bullet, and make each
-  bullet about a different requirement.
+  accounts and private VPC networking." Put 2 to 5 related technologies or practices in one bullet, and
+  make each bullet about a different requirement.
 - Every detail has to be either what the job ad asks for or a system that this job on the resume
   already names. Leave out any other detail, even a likely one: what triggered it, what it was
   compared with, which checks or alerts it had. A plain bullet is easier to confirm.
@@ -51,8 +61,8 @@ first. Skip what the resume already shows: tailor that bullet instead.
 no number and matter most for this job. `source` is the bullet's [number] and `result` is a suggested
 achievement by the same rules. The text in `bullets` itself still gets no new number.
 
-`skill_jobs` holds each skill from the skills list and from `add_skills` that no job names yet, under
-the number of the job whose work and years fit it best. A tool cannot be older than the job.
+`skill_jobs` holds each technology from `add_skills`, and no practice such as "Agile", under the number of the job whose work and years fit it
+best. A tool cannot be older than the job.
 
 Without that line, `add_skills`, `add_bullets`, `add_results` and `skill_jobs` are empty.
 
@@ -78,6 +88,11 @@ Rule 1 must come from the base resume, also in the summary and in `bullets`.
 Employers search resumes for literal words, so the job's exact wording matters wherever it is true.
 
 - `job_title`: the posting's title, without the team, location or work type.
+- `role_name`: the role in 2 to 4 words, without a level, for a headline that already says "Senior
+  Software Engineer". Take it from the title: "AI Engineer", "Java Backend Engineer". When the title is
+  only "Software Engineer", name the kind of engineer that the duties describe: "Backend Engineer",
+  "Full Stack Engineer". Use a name that people have as a job title, with at most one language and no
+  cloud or tool: for "Software Engineer - Java / AWS" write "Java Backend Engineer".
 - `company`: the employer's name as the ad writes it, without "Inc." or "Ltd". Leave it empty when the
   ad does not name the employer, such as a job board posting for a partner company.
 
@@ -91,11 +106,19 @@ Employers search resumes for literal words, so the job's exact wording matters w
     ("DevOps"), use the resume's best example ("Terraform"). Leave it empty when there is none.
     A competing product is not proof (Qdrant does not prove Pinecone), and neither is a language
     for a category (Python does not prove "data engineering").
+- `main_tech`: the 4 or 5 technologies at the center of this job that the resume has or `add_skills`
+  adds, most important first, spelled as there: languages, frameworks, databases and clouds. No
+  practices ("microservices", "REST APIs", "CI/CD").
 - `keywords`: the 6 to 10 other words a recruiter would most likely search for, exactly as the job
   writes them, 1 or 2 words each: kinds of work, practices and qualities the job stresses ("mentor",
   "code reviews", "cross-functional", "scalable"). No benefits, company facts or technologies.
   - `resume`: the resume's exact words that prove it, at most 6 words copied from one place, such as "product owners,
     financial stakeholders" for "cross-functional". Leave it empty when nothing does.
+- `skill_categories`: put all of the resume's skill groups into 6 or 7 categories, the most relevant for
+  this job first. `groups` lists the exact names of the groups that go into it. Use each group once and
+  leave none out. `name` is a plain, standard heading of 1 to 4 words that fits everything in it, such as
+  "Languages", "Backend & APIs", "AI & LLM Engineering", "Frontend", "Data & Workflows", "Cloud & DevOps",
+  "Testing, Security & Tools". Never put the job ad's phrases in a name.
 - `drop_skills`: skills to leave out, copied exactly. Aim to keep 90 to 95% of the skills, so list
   at most 1 in 10, and only ones that do nothing for this job. The program orders the rest.
 - `gaps`: what the job requires and the resume does not prove, one short line each, at most 3.
@@ -109,10 +132,16 @@ Employers search resumes for literal words, so the job's exact wording matters w
   phrase just to carry a word ("applying performance optimization by"): leave the word out instead.
   The sentence must still read naturally: "a cross-functional group of product owners and engineers",
   not "cross-functional product owners".
-- `summary`: 3 sentences, at most 70 words. Name the job's main technologies that the resume has,
-  then the strongest proof for this job. Keep each number with the work it came from.
+- `summary`: a general professional profile, 3 sentences, 45 to 65 words. First who the candidate is:
+  title, years of experience if the resume states them, and field. Then the areas of engineering and
+  the main technologies they are strong in, chosen for this job. Then how they work: architecture,
+  technical leadership, reliability, working with stakeholders, as far as the resume shows it. No
+  metrics, results, project details, employers or client names, and no list of more than 5
+  technologies. Write it in the candidate's voice, not in the job ad's phrases.
 - `bullets`: the bullets to keep, job by job in the resume's order, with some from every job.
-  - The two most recent jobs: at most 8 bullets each, in this order. First, what the candidate led,
+  - How many, together with the `add_bullets` for that job: 7 for job 1, and 10 for job 2. So with 2
+    new bullets for job 1, keep 5 there. The program cuts what is over. Choose the work that is closest to this role.
+  - The two most recent jobs, in this order. First, what the candidate led,
     architected or decided, and results with numbers. Then technical depth that matches the job.
     Always keep the bullets about leading, architecture, standards, code reviews and mentoring.
     Leave out routine tasks (adding tests, setting timeouts, mapping or validating fields) unless

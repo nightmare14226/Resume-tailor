@@ -3,8 +3,8 @@
 Paste a job description and get a tailored resume PDF.
 
 1. **Jev** reads the job description and picks the best base resume. With one base resume this step is skipped, and you can always choose the resume yourself.
-2. **Claude** gets that resume, the job description and [the tailoring prompt](prompts/tailoring.md), and returns the new wording as JSON. To save tokens, it only writes the bullets it changes. In the two most recent jobs, bullets about leading, architecture and mentoring always stay.
-3. **The match check** keeps at least 90% of the skills, puts the ones the job asks for first, adds the job's own word next to a skill that proves it ("Java (JVM)"), and brings back any work that proves a technology the job asks for. It then shows how many of them the resume covers.
+2. **Claude** gets that resume, the job description and [the tailoring prompt](prompts/tailoring.md), and returns the new wording as JSON. To save tokens, it only writes the bullets it changes. In the two most recent jobs, bullets about leading, architecture and mentoring are the last to be cut.
+3. **The match check** keeps at least 90% of the skills, puts the ones the job asks for first, and brings back any work that proves a technology the job asks for. It then shows how many of them the resume covers. It also keeps the resume's [shape](#shape-of-the-resume).
 4. **The truth check** puts the original text back wherever the new wording adds a number or technology that the resume doesn't support. Employers, titles, dates and contact details always come from the base resume.
 5. **The PDF generator** turns the JSON into an A4 PDF. The file is named after the person and the company, such as `Ada-Example-Fabrikam.pdf`. If the job ad does not name the company, it is just the person's name. Links to GitHub are left out.
 
@@ -39,9 +39,9 @@ Claude Haiku 5.5 rates from 0 to 100 how well the candidate's past work fits the
 
 Keep **Include the skills and experience each job asks for** on for a base resume when you have the skills that your jobs ask for, even if the resume does not list them all. The app then adds, in the job's own words:
 
-- the skills, to the skills list;
-- 3 to 6 drafted bullets for the job's main requirements, to the two most recent jobs. The app does not know where you did this work, so the bullets hold no numbers, results or team roles. **Read each one and remove what is not true for that company**;
-- every skill that no job names, to the technologies line of the job it fits best.
+- the technologies and a few standard terms, to the skills list;
+- 3 to 5 drafted bullets for the job's main requirements, to the two most recent jobs. The app does not know where you did this work, so the bullets hold no numbers, results or team roles. **Read each one and remove what is not true for that company**;
+- each added technology, to the technologies line of the job it fits best.
 
 The page lists each added skill and bullet with a way to remove it, without using Claude. A removed skill also takes away the bullets that name it. It is saved in `not_my_skills` so that it is never added again.
 
@@ -57,9 +57,24 @@ Each drafted bullet, and 3 to 5 of your own bullets that state no number, come w
 
 An approved result is saved in the base resume, so later resumes use it and you approve it once. If a rewrite for a later job would lose one of its numbers, the app keeps the original bullet.
 
+## Shape of the resume
+
+The numbers are at the top of `app/checks.py`.
+
+| Part | Rule |
+|---|---|
+| Most recent job | 6 or 7 bullets |
+| The job before it | 9 or 10 bullets |
+| Older jobs | At most 4 or so, chosen by Claude |
+| Skills | At most 7 categories, joined from the groups of the base resume, in its own words |
+| Technologies of a job | At most 15, those the job ad asks for and the bullets name first. Fewer when the base resume names fewer. |
+| Summary | A general profile without metrics. Years of experience may stay. |
+
+A recent job has fewer bullets when the base resume does not have enough, or after you remove drafted ones.
+
 ## Headline
 
-The headline names your own title, then the job's title, then the technologies it asks for that you have: "Senior Software Engineer | Senior AI Engineer | Python, REST APIs". A title that says the same as yours is not repeated. A level that you never held, such as "Staff", is left out. With the switch above off, the job's title is used only when your resume supports it.
+The headline names your own title, then the role, then the main technologies of the job: "Senior Software Engineer | Senior AI Engineer | Python, FastAPI, AWS". When the job's title is only "Software Engineer", the role is the kind of engineer that the ad describes, such as "Backend Engineer". A level that you never held, such as "Staff", is left out. With the switch above off, the job's title is used only when your resume supports it.
 
 ## History
 
@@ -95,7 +110,7 @@ Each base resume is one JSON file in `data/base_resumes/`, and that file is what
 | `app/prices.py` | What each Claude model costs |
 | `app/login.py` | Sign-in with the app's password. It is off until `APP_PASSWORD` is set. |
 | `app/static/` | The pages |
-| `app/ats.py` | Keyword matching, the headline and the ATS score. The word tables at the top are safe to extend. |
+| `app/ats.py` | Keyword matching, the headline and the ATS score |
 | `app/checks.py` | The match check and the truth check |
 | `app/resume.html`, `app/pdf.py` | The resume layout and PDF |
 | `Dockerfile`, `render.yaml` | Hosting on Render |

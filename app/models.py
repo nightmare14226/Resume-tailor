@@ -91,6 +91,12 @@ class AddedSkill(BaseModel):
     group: str
 
 
+class SkillCategory(BaseModel):
+    name: str
+    groups: list[str]
+    """The resume's skill groups that go into it."""
+
+
 class JobSkills(BaseModel):
     job: int
     skills: list[str]
@@ -122,9 +128,14 @@ class AddedBullet(DraftBullet):
 
 class TailoredContent(BaseModel):
     job_title: str
+    role_name: str
+    """The role in a few words, for the headline when the title is only "Software Engineer"."""
     company: str
     required_tech: list[TechNeed]
+    main_tech: list[str]
+    """For the headline."""
     keywords: list[TechNeed]
+    skill_categories: list[SkillCategory]
     drop_skills: list[str]
     add_skills: list[AddedSkill]
     skill_jobs: list[JobSkills]

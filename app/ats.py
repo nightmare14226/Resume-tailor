@@ -1,15 +1,14 @@
 """Keyword matching for applicant tracking systems (ATS), which search for literal words.
 
 Nothing here calls a model. The two tables hold only facts that are true of any resume: Java runs
-on the JVM, and Terraform is a DevOps tool. A label is added only when the job asks for that word
-and the resume has the skill behind it.
+on the JVM, and Terraform is a DevOps tool. They prove a word that the tailored text may then use.
 """
 
 import re
 
-from app.models import AtsScore, Resume, SkillGroup, TechNeed
+from app.models import AtsScore, Resume, TechNeed
 
-# The job's word -> skills that are the same thing. Shown as "PostgreSQL (Postgres)".
+# The job's word -> skills that are the same thing.
 SAME_AS = {
     "Postgres": ["PostgreSQL"],
     "JVM": ["Java", "Kotlin", "Scala"],
@@ -33,7 +32,7 @@ SAME_AS = {
     "infrastructure as code": ["Terraform", "Pulumi", "CloudFormation"],
 }
 
-# The job's word -> skills that are examples of it. Added to the name of their skill group.
+# The job's word -> skills that are examples of it.
 EXAMPLES_OF = {
     "DevOps": [
         "Terraform",
@@ -81,15 +80,13 @@ EXAMPLES_OF = {
     "LLMs": ["OpenAI", "Claude", "Anthropic Claude", "Gemini", "Google Gemini"],
     "automated testing": ["pytest", "Jest", "Playwright", "Cypress", "JUnit"],
 }
-# Words that a skill proves but that would look odd as a label.
+# Words that a skill proves.
 IMPLIED_BY = {
     "UI": ["React", "Vue.js", "Angular", "Android SDK"],
     "API": ["REST"],
     "async processing": ["asynchronous processing"],
     "LLM": ["OpenAI", "Claude", "Gemini", "LangChain", "LangGraph"],
 }
-MAX_LABELS = 2
-"""Labels added to one skill group, so that its name stays readable."""
 
 _LEVELS = {
     "senior",
@@ -174,44 +171,6 @@ def as_text(resume: Resume) -> str:
     return "\n".join(lines + resume.languages)
 
 
-def label_skills(resume: Resume, job_description: str) -> list[SkillGroup]:
-    """Put the job's own word next to the skill that proves it."""
-    groups = [group.model_copy(deep=True) for group in resume.skills]
-    text = as_text(resume)
-
-    def wanted(word: str) -> bool:
-        return mentions(job_description, word) and not mentions(text, word)
-
-    for word, skills in SAME_AS.items():
-        known = {skill.casefold() for skill in skills}
-        for group in groups:
-            for number, item in enumerate(group.items):
-                if wanted(word) and item.casefold() in known:
-                    group.items[number] = f"{item} ({word})"
-                    text += f"\n{word}"
-
-    labels: dict[int, list[str]] = {}
-    for word, skills in EXAMPLES_OF.items():
-        known = {skill.casefold() for skill in skills}
-        counts = [
-            sum(item.split(" (")[0].casefold() in known for item in group.items)
-            for group in groups
-        ]
-        if wanted(word) and max(counts, default=0) > 0:
-            best = counts.index(max(counts))
-            if len(labels.setdefault(best, [])) < MAX_LABELS:
-                labels[best].append(word)
-                text += f"\n{word}"
-    for number, words in labels.items():
-        group = groups[number]
-        examples = {skill.casefold() for skill in EXAMPLES_OF[words[0]]}
-        if all(item.split(" (")[0].casefold() in examples for item in group.items):
-            group.name = words[0][0].upper() + words[0][1:]  # The label says it all.
-        else:
-            group.name += f" ({', '.join(words)})"
-    return groups
-
-
 def _title_parts(title: str) -> tuple[str, str]:
     """ "Sr Engineer, AI Engineer - Payments (Remote)" -> "Senior Engineer, AI Engineer", and
     "Senior Engineer". What follows a comma stays only when it is a role, not a team."""
@@ -239,7 +198,7 @@ def title_is_supported(title: str, resume: Resume) -> bool:
     )
 
 
-MAX_HEADLINE = 90
+MAX_HEADLINE = 95
 """Characters that fit on one line of the PDF."""
 _ROLE = re.compile(
     r"\b(?:engineer|developer|architect|scientist|programmer)$", re.IGNORECASE
@@ -267,31 +226,29 @@ def usable_title(title: str, resume: Resume, any_role: bool = False) -> str:
 
 
 def make_headline(
-    resume: Resume, title: str, needs: list[TechNeed], any_role: bool = False
+    resume: Resume, titles: list[str], tech: list[str], any_role: bool = False
 ) -> str:
-    """The candidate's own title, the job's title, then the skills it asks for that the resume
-    has, most important first: "Senior Software Engineer | Backend Engineer | Python, AWS"."""
+    """The candidate's own title, the role, then the main technologies of the job that the
+    resume has: "Senior Software Engineer | Backend Engineer | Python, AWS".
+
+    The role is the first of the titles that says more than the candidate's own title.
+    """
     own = resume.headline.split("|")[0].strip()
-    role = usable_title(title, resume, any_role)
-    if mentions(own, role):
-        role = ""
-    elif mentions(role, own):
-        own = ""
+    role = ""
+    for title in titles:
+        found = usable_title(title, resume, any_role)
+        if mentions(found, own):  # "Senior Software Engineer, AI Engineer"
+            found = re.sub(re.escape(own), "", found, flags=re.IGNORECASE).strip(" ,/-")
+            found = found if _ROLE.search(found) else ""
+        if found and not mentions(own, found):
+            role = found
+            break
     title = " | ".join(filter(None, [own, role]))
-    skills = {
-        item.split(" (")[0].casefold(): item.split(" (")[0]
-        for group in resume.skills
-        for item in group.items
-    }
-    top = [
-        skills[key]
-        for need in needs
-        if (key := need.resume.strip().casefold()) in skills
-    ]
-    top = list(dict.fromkeys(top))[:5]
+    text = as_text(resume.model_copy(update={"headline": ""}))
+    top = list(dict.fromkeys(name for name in tech if mentions(text, name)))[:5]
     while len(top) > 1 and len(f"{title} | {', '.join(top)}") > MAX_HEADLINE:
         top.pop()
-    return f"{title} | {', '.join(top)}" if top else resume.headline
+    return f"{title} | {', '.join(top)}" if top else title
 
 
 def score(

@@ -18,6 +18,7 @@ from app.models import (
     Job,
     Result,
     Resume,
+    SkillCategory,
     SkillGroup,
     TailoredContent,
     TechNeed,
@@ -27,7 +28,16 @@ MAX_DROPPED = 0.1
 """The largest share of skills that tailoring may leave out."""
 
 SENIOR_JOBS = 2
-"""How many of the most recent jobs always keep the bullets that show leadership."""
+"""How many of the most recent jobs keep the bullets that show leadership."""
+
+BULLETS = [(6, 7), (9, 10)]
+"""The fewest and the most bullets of the most recent job, and of the one before it."""
+MAX_CATEGORIES = 7
+"""Skill groups on the resume."""
+MAX_TECH = 15
+"""Technologies on one job's line."""
+_PRACTICE = re.compile(r"^(?:[a-z]+ [a-z ]+|microservices|webhooks|idempotency)$")
+"""Skills that are not technologies, such as "request validation"."""
 
 _LEADS = re.compile(
     r"\b(?:led|leading|mentor\w*|architect(?:ed|ing|ural)|establish\w*)\b",
@@ -135,18 +145,12 @@ def _work_text(jobs: list[Job]) -> str:
 
 
 def _choose_skills(
-    groups: list[SkillGroup], drop: list[str], needed: list[str]
+    groups: list[SkillGroup],
+    drop: list[str],
+    needed: list[str],
+    categories: list[SkillCategory],
 ) -> list[SkillGroup]:
-    """Drop at most MAX_DROPPED of the skills, and put the ones the job asks for first."""
-
-    def rank(skill: str) -> int:
-        """Position of the needed technology this skill is: 0 is most important."""
-        name = _key(skill.split(" (")[0].strip())
-        return next(
-            (i for i, term in enumerate(needed) if _key(term.strip()) == name),
-            len(needed),
-        )
-
+    """Drop at most MAX_DROPPED of the skills, and join their groups into a few categories."""
     total = sum(len(group.items) for group in groups)
     unwanted = {skill.strip().casefold() for skill in drop}
     droppable = [
@@ -157,18 +161,35 @@ def _choose_skills(
         and not any(ats.mentions(skill, term) for term in needed)
     ]
     dropped = set(droppable[: int(total * MAX_DROPPED)])
-    kept = [
-        SkillGroup(
-            name=group.name,
-            items=sorted(
-                (skill for skill in group.items if skill not in dropped),
-                key=rank,
-            ),
-        )
+    left = {
+        group.name: [skill for skill in group.items if skill not in dropped]
         for group in groups
+    }
+    made = []
+    for category in categories:
+        items = [item for name in category.groups for item in left.pop(name, [])]
+        made.append(SkillGroup(name=category.name.strip() or "Skills", items=items))
+    made += [SkillGroup(name=name, items=items) for name, items in left.items()]
+    made = [group for group in made if group.items]
+    while len(made) > MAX_CATEGORIES:
+        small, other = sorted(made, key=lambda group: len(group.items))[:2]
+        other.name, other.items = (
+            f"{other.name}, {small.name}",
+            other.items + small.items,
+        )
+        made.remove(small)
+
+    def is_needed(skill: str) -> bool:
+        name = _key(skill.split(" (")[0].strip())
+        return any(_key(term.strip()) == name for term in needed)
+
+    # What the job asks for comes first, in the resume's own order and not in that of the job ad.
+    return [
+        SkillGroup(
+            name=group.name, items=sorted(group.items, key=lambda s: not is_needed(s))
+        )
+        for group in made
     ]
-    kept = [group for group in kept if group.items]
-    return sorted(kept, key=lambda group: rank(group.items[0]))
 
 
 def _keep_leadership(jobs: list[Job], chosen: list[dict[int, str]]) -> None:
@@ -219,8 +240,7 @@ _NOT_A_SKILL = re.compile(
     r"|visa|citizen\w*)\b",
     re.IGNORECASE,
 )
-OTHER_SKILLS = "Engineering practices"
-MAX_ADDED_BULLETS = 6
+MAX_ADDED_BULLETS = 5
 _TEAM = re.compile(r"\b(?:led|leading|mentor\w*|managed|supervis\w*)\b", re.IGNORECASE)
 MAX_OWN_RESULTS = 5
 _MEASURES = "p50 p90 p95 p99 SLA SLO MTTR API CI CD PR KB MB GB TB RPS QPS"
@@ -262,15 +282,17 @@ def add_on_your_word(
             or ats.mentions(ats.as_text(resume), skill)
         ):
             continue
-        # A group may have a new name by now, so find it by the skills it holds.
+        if not resume.skills:
+            resume.skills.append(SkillGroup(name="Skills", items=[]))
+        # Claude may name the category, or the group of the base resume that is now part of it.
         old = next((g.items for g in base.resume.skills if g.name == new.group), [])
         group = next(
-            (g for g in resume.skills if any(i.split(" (")[0] in old for i in g.items)),
-            next((g for g in resume.skills if g.name == OTHER_SKILLS), None),
+            (g for g in resume.skills if g.name == new.group),
+            next(
+                (g for g in resume.skills if any(item in old for item in g.items)),
+                resume.skills[-1],
+            ),
         )
-        if group is None:
-            group = SkillGroup(name=OTHER_SKILLS, items=[])
-            resume.skills.append(group)
         group.items.append(skill)
         added.append(skill)
     for need in content.required_tech:
@@ -279,7 +301,9 @@ def add_on_your_word(
     bullets, corrections = [], []
     if base.adds_job_skills:
         bullets, corrections = _add_bullets(resume, content, base, job_description)
-    _fill_technologies(resume, content, base, bullets)
+    _fit_bullets(resume, content, base, bullets)
+    _choose_technologies(resume, content, base, added)
+    resume.headline = _headline(resume, content, base.adds_job_skills)
     if base.adds_job_skills:
         bullets += _own_results(resume, content, base, job_description)
     return added, bullets, corrections, _coverage(resume, content)
@@ -364,41 +388,89 @@ def _own_results(
     return list(found.values())
 
 
-def _fill_technologies(
+def _fit_bullets(
     resume: Resume,
     content: TailoredContent,
     base: BaseResume,
-    bullets: list[AddedBullet],
+    drafted: list[AddedBullet],
 ) -> None:
-    """Give each job its technologies line, so that the experience shows the skills list too."""
-    skills = [
-        item.split(" (")[0]
-        for group in resume.skills
-        if group.name != OTHER_SKILLS  # "On-call" is not a technology.
-        for item in group.items
-    ]
+    """Keep the number of bullets of the recent jobs within BULLETS, and the best ones."""
+    needed = [need.resume for need in content.required_tech if need.resume]
 
-    def add(job: Job, names: list[str]) -> None:
-        new = [name for name in names if not ats.mentions(job.tech, name)]
-        job.tech = ", ".join([*filter(None, [job.tech.strip().rstrip(".")]), *new])
+    def value(text: str, others: str) -> int:
+        """What the resume would lose without this bullet."""
+        only_proof = any(
+            ats.mentions(text, term) and not ats.mentions(others, term)
+            for term in needed
+        )
+        return (
+            4 * bool(_LEADS.search(text)) + 2 * only_proof + bool(_NUMBER.search(text))
+        )
 
-    for position, job in enumerate(resume.jobs):
-        if not job.tech:
-            held = _job_text(base.resume.jobs[position])
-            add(job, [skill for skill in skills if ats.mentions(held, skill)])
-        drafted = "\n".join(b.text for b in bullets if b.job == position + 1)
-        add(job, [skill for skill in skills if ats.mentions(drafted, skill)])
-    if not base.adds_job_skills or not resume.jobs:
-        return
+    for position, (fewest, most) in enumerate(BULLETS[: len(resume.jobs)]):
+        job = resume.jobs[position]
+        while len(job.bullets) > most:
+            everything = [text for each in resume.jobs for text in each.bullets]
+            # The last of the least valuable ones.
+            _, number = min(
+                (value(text, "\n".join(t for t in everything if t != text)), -number)
+                for number, text in enumerate(job.bullets)
+            )
+            text = job.bullets.pop(-number)
+            drafted[:] = [b for b in drafted if (b.job, b.text) != (position + 1, text)]
+        tailored = {bullet.source: bullet.text.strip() for bullet in content.bullets}
+        first = sum(len(each.bullets) for each in base.resume.jobs[:position])
+        unused = [
+            text
+            for source, text in enumerate(base.resume.jobs[position].bullets, first)
+            if text not in job.bullets and tailored.get(source) not in job.bullets
+        ]
+        unused.sort(key=lambda text: -sum(ats.mentions(text, term) for term in needed))
+        job.bullets += unused[: max(fewest - len(job.bullets), 0)]
+
+
+def _choose_technologies(
+    resume: Resume, content: TailoredContent, base: BaseResume, added: list[str]
+) -> None:
+    """Give each job a line with its main technologies: at most MAX_TECH, those the job asks for
+    and those its bullets name first. Claude lists the technologies among the added skills."""
     places = {
-        skill.split(" (")[0].strip().casefold(): place.job - 1
+        skill.strip().casefold(): place.job - 1
         for place in content.skill_jobs
         if 1 <= place.job <= len(resume.jobs)
         for skill in place.skills
     }
-    for skill in skills:
-        if not ats.mentions(_work_text(resume.jobs), skill):
-            add(resume.jobs[places.get(skill.casefold(), 0)], [skill])
+    skills = [i.split(" (")[0] for group in base.resume.skills for i in group.items]
+    skills += [skill for skill in added if skill.casefold() in places]
+    wanted = [need.resume for need in content.required_tech if need.resume] + added
+    for position, job in enumerate(resume.jobs):
+        old = base.resume.jobs[position]
+        text = "\n".join(job.bullets)
+        names = [name.strip() for name in old.tech.rstrip(". ").split(",")]
+        if not old.tech:
+            held = _job_text(old)
+            names = [s for s in skills if ats.mentions(held, s)]
+            names = [s for s in names if not _PRACTICE.search(s)]
+        names += [s for s in skills if s in wanted and ats.mentions(text, s)]
+        names += [
+            skill
+            for skill in added
+            if places.get(skill.casefold()) == position
+            and not ats.mentions(_work_text(resume.jobs), skill)
+        ]
+        found: list[str] = []
+        for name in names:
+            if name and not any(_key(name) == _key(other) for other in found):
+                found.append(name)
+
+        def is_wanted(name: str) -> bool:
+            return any(_key(name) == _key(term) for term in wanted)
+
+        best = sorted(
+            found,
+            key=lambda n: (-is_wanted(n) - ats.mentions(text, n), not is_wanted(n)),
+        )[:MAX_TECH]
+        job.tech = ", ".join(name for name in found if name in best)
 
 
 def take_back(result: Result, skill: str) -> None:
@@ -406,6 +478,10 @@ def take_back(result: Result, skill: str) -> None:
     for group in result.resume.skills:
         group.items = [item for item in group.items if item != skill]
     result.resume.skills = [group for group in result.resume.skills if group.items]
+    title, line, tech = result.resume.headline.rpartition(" | ")
+    if line:
+        tech = ", ".join(item for item in tech.split(", ") if item != skill)
+        result.resume.headline = f"{title} | {tech}" if tech else title
     for job in result.resume.jobs:
         job.tech = ", ".join(item for item in job.tech.split(", ") if item != skill)
     for bullet in list(result.added_bullets):
@@ -489,6 +565,22 @@ def _score_again(result: Result) -> None:
     )
 
 
+def _headline(resume: Resume, content: TailoredContent, any_role: bool) -> str:
+    tech = content.main_tech or [need.resume for need in content.required_tech]
+    titles = [content.job_title, content.role_name]
+    return ats.make_headline(resume, titles, tech, any_role)
+
+
+def _without_results(summary: str) -> str:
+    """The summary without the sentences that give a number, other than years of experience."""
+    lines = re.split(r"(?<=[.!?])\s+", summary.strip())
+    return " ".join(
+        line
+        for line in lines
+        if not _NUMBER.search(re.sub(r"\b\d+\+?(?=[\s-]+years?\b)", "", line))
+    )
+
+
 def build_resume(
     base: Resume,
     content: TailoredContent,
@@ -501,14 +593,14 @@ def build_resume(
 
     needs = content.required_tech + content.keywords
 
-    summary = content.summary.strip()
+    summary = _without_results(content.summary)
     if not summary:
-        summary = base.summary
+        summary = _without_results(base.summary) or base.summary
     elif reason := _problem(summary, everything, everything, jd_names, needs):
         corrections.append(
             Correction(where="Summary", reason=reason, rejected_text=summary)
         )
-        summary = base.summary
+        summary = _without_results(base.summary) or base.summary
 
     total = sum(len(job.bullets) for job in base.jobs)
     tailored: dict[int, str] = {}
@@ -565,7 +657,9 @@ def build_resume(
         job.model_copy(update={"bullets": list(bullets.values())})
         for job, bullets in zip(base.jobs, chosen, strict=True)
     ]
-    skills = _choose_skills(base.skills, content.drop_skills, needed)
+    skills = _choose_skills(
+        base.skills, content.drop_skills, needed, content.skill_categories
+    )
     resume = base.model_copy(
         update={
             "summary": summary,
@@ -574,8 +668,5 @@ def build_resume(
             "links": [link for link in base.links if not _HIDDEN_LINK.search(link)],
         }
     )
-    resume.headline = ats.make_headline(
-        resume, content.job_title, content.required_tech, any_role
-    )
-    resume.skills = ats.label_skills(resume, job_description)
+    resume.headline = _headline(resume, content, any_role)
     return resume, corrections, _coverage(resume, content)

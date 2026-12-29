@@ -1,7 +1,8 @@
 import pytest
 
-from app.checks import _asked_for, build_resume, clean
+from app.checks import _asked_for, add_on_your_word, build_resume, clean
 from app.models import (
+    SkillCategory,
     SkillGroup,
     TailoredBullet,
     TailoredContent,
@@ -11,9 +12,12 @@ from app.models import (
 JD = "We need Java, Spring Boot and Kubernetes. You will build scalable services and own delivery."
 
 
-def content(bullets, summary="", needs=(), drop=(), keywords=()):
+def content(bullets, summary="", needs=(), drop=(), keywords=(), categories=()):
     return TailoredContent(
         job_title="",
+        role_name="",
+        main_tech=[],
+        skill_categories=[SkillCategory(name=n, groups=g) for n, g in categories],
         company="",
         keywords=[TechNeed(asked=a, resume=r) for a, r in keywords],
         required_tech=[TechNeed(asked=term or "Kotlin", resume=term) for term in needs],
@@ -95,8 +99,8 @@ def test_at_least_90_percent_of_skills_stay_and_needed_ones_come_first(python_ba
     ]
     drop = ["Java", "Bash", "Made up", *(f"Tool{n}" for n in range(15))]
     resume, _, _ = build_resume(base, content([], needs=["Java"], drop=drop), JD)
-    assert [group.name for group in resume.skills] == ["Languages", "Other"]
-    assert resume.skills[0].items[0] == "Java"
+    assert [group.name for group in resume.skills] == ["Other", "Languages"]
+    assert resume.skills[1].items[0] == "Java"
     assert sum(len(group.items) for group in resume.skills) == 18
 
 
@@ -228,3 +232,70 @@ def test_a_misspelled_word_in_the_job_ad_still_counts():
     assert _asked_for("Fine Tuning", job) and _asked_for("RAG", job)
     for other in ("Preact", "MySQL", "Fine Grained Access", "Kubernetes"):
         assert not _asked_for(other, job)
+
+
+def test_skill_groups_are_joined_into_a_few_categories(python_base):
+    base = python_base.resume.model_copy(deep=True)
+    base.skills = [
+        SkillGroup(name=f"Group {n}", items=[f"Tool{n}{i}" for i in range(n)])
+        for n in range(1, 11)
+    ]
+    chosen = [("Cloud", ["Group 9", "Group 2", "Made up"]), ("Empty", ["No group"])]
+    resume, _, _ = build_resume(base, content([], categories=chosen), JD)
+    names = [group.name for group in resume.skills]
+    assert len(names) == 7 and names[0] == "Cloud"
+    assert len(resume.skills[0].items) == 11
+    everything = sorted(item for group in resume.skills for item in group.items)
+    assert everything == sorted(item for group in base.skills for item in group.items)
+
+
+def test_the_summary_has_no_results(python_base):
+    text = (
+        "Software engineer with 8 years of backend work. Cut p95 latency from 850ms to 340ms. "
+        "Works in Python and PostgreSQL."
+    )
+    resume, corrections, _ = build_resume(python_base.resume, content([], text), JD)
+    assert corrections == []
+    assert resume.summary == (
+        "Software engineer with 8 years of backend work. Works in Python and PostgreSQL."
+    )
+
+
+def _finish(base, answer):
+    """The resume after the last step, with nothing added on the candidate's word."""
+    base.adds_job_skills = False
+    resume, _, _ = build_resume(base.resume, answer, JD)
+    add_on_your_word(resume, answer, base, JD)
+    return resume
+
+
+def test_recent_jobs_have_a_fixed_number_of_bullets(python_base):
+    first, second = python_base.resume.jobs
+    first.bullets = [f"Built service {name}." for name in "ABCDEFGHIJ"]
+    first.bullets[8] = "Led the design of service I."
+    first.bullets[9] = "Moved service J to Kafka."
+    second.bullets = [f"Ran task {name}." for name in "ABCDEFGHIJKL"]
+    # Everything was chosen for the first job, and too little for the second.
+    answer = content(
+        [*((n, "") for n in range(10)), (12, "Ran task C well.")], needs=["Kafka"]
+    )
+    resume = _finish(python_base, answer)
+    kept = resume.jobs[0].bullets
+    assert len(kept) == 7 and {first.bullets[8], first.bullets[9]} <= set(kept)
+    assert first.bullets[0] in kept and first.bullets[7] not in kept
+    assert len(resume.jobs[1].bullets) == 9
+    assert resume.jobs[1].bullets[0] == "Ran task C well."
+    assert "Ran task C." not in resume.jobs[1].bullets
+
+
+def test_each_job_shows_its_main_technologies_only(python_base):
+    first, second = python_base.resume.jobs
+    names = [f"Tool{n}" for n in range(20)]
+    first.tech = ", ".join(names) + "."
+    first.bullets = ["Built services with Tool18."]
+    python_base.resume.skills[1].items += ["Tool19", "internal tools"]
+    second.bullets.append("Wrote Python scripts.")
+    resume = _finish(python_base, content([], needs=["Tool19"]))
+    shown = resume.jobs[0].tech.split(", ")
+    assert shown == [*names[:13], "Tool18", "Tool19"]
+    assert resume.jobs[1].tech == "Python"  # From its bullets, and no practices.

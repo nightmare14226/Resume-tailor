@@ -82,6 +82,9 @@ def web(settings, python_base, java_base, monkeypatch):
 
 GOOD = {
     "job_title": "Senior Java Engineer",
+    "role_name": "Java Engineer",
+    "main_tech": ["Java", "Kubernetes", "Rust"],
+    "skill_categories": [],
     "company": "Fabrikam",
     "keywords": [
         {"asked": "payment services", "resume": "payment services"},
@@ -99,7 +102,7 @@ GOOD = {
         {"skill": "8 years", "group": "Tools"},
     ],
     "skill_jobs": [
-        {"job": 2, "skills": ["Kafka", "Agile"]},
+        {"job": 1, "skills": ["Kubernetes"]},
         {"job": 9, "skills": ["x"]},
     ],
     "add_bullets": [],
@@ -190,7 +193,8 @@ def test_user_can_choose_the_base_resume(web, monkeypatch):
         "/api/tailor", json={"job_description": JD, "base_resume_id": "python-ai"}
     ).json()
     assert result["selection"]["method"] == "manual"
-    assert result["resume"]["skills"][0]["items"][0] == "Java"  # the job asks for it
+    # The job asks for Java. The groups keep their order.
+    assert [g["items"][0] for g in result["resume"]["skills"]] == ["Python", "Java"]
 
 
 @pytest.mark.parametrize(
@@ -261,18 +265,19 @@ def test_skills_are_added_only_on_the_candidates_word(web, monkeypatch, java_bas
     # gRPC is not in the job, and years are not a skill.
     assert result["on_your_word"] == ["Kubernetes", "Agile"]
     groups = {g["name"]: g["items"] for g in result["resume"]["skills"]}
-    assert "Kubernetes" in groups["Tools"]
-    assert groups["Engineering practices"] == ["Agile"]
+    assert groups["Tools"][-2:] == ["Kubernetes", "Agile"]
     assert result["coverage"][1]["shown_in"] == "experience"
-    # Every skill is in the technologies of a job: where Claude put it, or the latest one.
+    # A technology is on the line of the job that Claude chose. Agile is not one.
     first, second = [job["tech"] for job in result["resume"]["jobs"]]
     assert first == "Java, Spring Boot, Kafka, Kubernetes" and second == ""
+    assert result["resume"]["headline"].endswith("| Java, Kubernetes")
 
     path = f"/api/results/{result['id']}"
     less = web.post(f"{path}/not-mine", json={"skill": "Kubernetes"}).json()
     assert less["on_your_word"] == ["Agile"]
     assert less["ats"]["total"] < result["ats"]["total"]
     assert less["resume"]["jobs"][0]["tech"] == "Java, Spring Boot, Kafka"
+    assert less["resume"]["headline"].endswith("| Java")
     page = PdfReader(io.BytesIO(web.get(f"{path}/resume.pdf").content)).pages[0]
     assert "Kubernetes" not in page.extract_text()
     assert web.post(f"{path}/not-mine", json={"skill": "Java"}).status_code == 404
