@@ -261,6 +261,30 @@ def test_the_summary_has_no_results(python_base):
     )
 
 
+GOOD_LINES = [
+    "Software engineer with 8 years of backend work.",
+    "Experienced in Python and PostgreSQL.",
+    "Brings a careful approach to design.",
+]
+INVENTED = "Runs services on Kubernetes."
+
+
+def test_only_the_invented_sentence_leaves_the_summary(python_base):
+    text = " ".join([*GOOD_LINES[:2], INVENTED, GOOD_LINES[2]])
+    resume, corrections, _ = build_resume(python_base.resume, content([], text), JD)
+    assert resume.summary == " ".join(GOOD_LINES)
+    assert [c.rejected_text for c in corrections] == [INVENTED]
+
+
+@pytest.mark.parametrize(
+    "lines", [[*GOOD_LINES[:2], INVENTED], [INVENTED, *GOOD_LINES]]
+)
+def test_a_summary_that_is_too_short_or_has_no_start_is_not_used(python_base, lines):
+    answer = content([], " ".join(lines))
+    resume, _, _ = build_resume(python_base.resume, answer, JD)
+    assert resume.summary == python_base.resume.summary
+
+
 def _finish(base, answer):
     """The resume after the last step, with nothing added on the candidate's word."""
     base.adds_job_skills = False

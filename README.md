@@ -68,7 +68,7 @@ The numbers are at the top of `app/checks.py`.
 | Older jobs | At most 4 or so, chosen by Claude |
 | Skills | At most 7 categories, joined from the groups of the base resume, in its own words |
 | Technologies of a job | At most 15, those the job ad asks for and the bullets name first. Fewer when the base resume names fewer. |
-| Summary | A general profile without metrics. Years of experience may stay. |
+| Summary | A general professional profile of 3 to 4 sentences without metrics. Years of experience may stay. |
 
 A recent job has fewer bullets when the base resume does not have enough, or after you remove drafted ones.
 

@@ -32,6 +32,8 @@ SENIOR_JOBS = 2
 
 BULLETS = [(6, 7), (9, 10)]
 """The fewest and the most bullets of the most recent job, and of the one before it."""
+MIN_SUMMARY = 3
+"""Sentences that must be left when the check takes one out. Otherwise the original stays."""
 MAX_CATEGORIES = 7
 """Skill groups on the resume."""
 MAX_TECH = 15
@@ -571,12 +573,15 @@ def _headline(resume: Resume, content: TailoredContent, any_role: bool) -> str:
     return ats.make_headline(resume, titles, tech, any_role)
 
 
+def _sentences(text: str) -> list[str]:
+    return re.split(r"(?<=[.!?])\s+", text.strip())
+
+
 def _without_results(summary: str) -> str:
     """The summary without the sentences that give a number, other than years of experience."""
-    lines = re.split(r"(?<=[.!?])\s+", summary.strip())
     return " ".join(
         line
-        for line in lines
+        for line in _sentences(summary)
         if not _NUMBER.search(re.sub(r"\b\d+\+?(?=[\s-]+years?\b)", "", line))
     )
 
@@ -593,14 +598,20 @@ def build_resume(
 
     needs = content.required_tech + content.keywords
 
-    summary = _without_results(content.summary)
-    if not summary:
-        summary = _without_results(base.summary) or base.summary
-    elif reason := _problem(summary, everything, everything, jd_names, needs):
-        corrections.append(
-            Correction(where="Summary", reason=reason, rejected_text=summary)
-        )
-        summary = _without_results(base.summary) or base.summary
+    lines = _sentences(_without_results(content.summary))
+    kept = []
+    for line in lines:
+        if reason := _problem(line, everything, everything, jd_names, needs):
+            corrections.append(
+                Correction(where="Summary", reason=reason, rejected_text=line)
+            )
+        else:
+            kept.append(line)
+    summary = " ".join(kept)
+    # The first sentence says who the candidate is, so the rest cannot stand without it.
+    if kept[:1] != lines[:1] or (len(kept) < len(lines) and len(kept) < MIN_SUMMARY):
+        summary = ""
+    summary = summary or _without_results(base.summary) or base.summary
 
     total = sum(len(job.bullets) for job in base.jobs)
     tailored: dict[int, str] = {}

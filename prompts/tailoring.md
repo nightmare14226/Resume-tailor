@@ -132,12 +132,25 @@ Employers search resumes for literal words, so the job's exact wording matters w
   phrase just to carry a word ("applying performance optimization by"): leave the word out instead.
   The sentence must still read naturally: "a cross-functional group of product owners and engineers",
   not "cross-functional product owners".
-- `summary`: a general professional profile, 3 sentences, 45 to 65 words. First who the candidate is:
-  title, years of experience if the resume states them, and field. Then the areas of engineering and
-  the main technologies they are strong in, chosen for this job. Then how they work: architecture,
-  technical leadership, reliability, working with stakeholders, as far as the resume shows it. No
-  metrics, results, project details, employers or client names, and no list of more than 5
-  technologies. Write it in the candidate's voice, not in the job ad's phrases.
+- `summary`: a general professional profile of 4 sentences, 75 to 95 words in all, that reads like the
+  opening of a senior engineer's resume. One sentence for each of these, in this order:
+  1. Who the candidate is: title, years of experience if the resume states them, and the fields and
+     kinds of systems they have worked in.
+  2. Technical expertise: the areas of engineering they are strongest in for this job, with the main
+     technologies, at most 5 in the whole summary.
+  3. Engineering approach: how they design, build and run software, such as architecture, security,
+     data, testing and reliability in production.
+  4. Leadership and collaboration: technical direction, code reviews, mentoring and work with
+     stakeholders.
+  Every point has to be shown by the resume; leave out what it does not show. No metrics, results,
+  project details, employers or client names. Write full, varied sentences in a formal, confident
+  tone, without "I" and without a pronoun: "Experienced in designing...", "Brings a disciplined
+  approach to...", "Provides technical leadership through...". No fragments such as "Strong in", no
+  praise of the candidate ("exceptional", "passionate", "proven track record"). Where the resume
+  proves a `required_tech` or `keywords` word, use the job's wording for it here ("RESTful APIs" for
+  "REST APIs", "cross-functional" for work with several kinds of people), but do not copy its sentences.
+  The longer summary does not replace this work in the bullets: before you write `bullets`, go through
+  `required_tech` and `keywords` again and give each word that is still missing its place in one.
 - `bullets`: the bullets to keep, job by job in the resume's order, with some from every job.
   - How many, together with the `add_bullets` for that job: 7 for job 1, and 10 for job 2. So with 2
     new bullets for job 1, keep 5 there. The program cuts what is over. Choose the work that is closest to this role.
