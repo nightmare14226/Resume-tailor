@@ -75,6 +75,7 @@ class Store:
                 ResultSummary(
                     id=result.id,
                     title=result.job_title or first_line[:80],
+                    company=result.company,
                     base_resume_id=result.selection.base_resume_id,
                     score=result.ats.total,
                     created=job.stat().st_mtime,

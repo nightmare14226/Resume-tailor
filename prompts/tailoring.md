@@ -46,6 +46,8 @@ from the base resume.
 Employers search resumes for literal words, so the job's exact wording matters wherever it is true.
 
 - `job_title`: the posting's title, without the team, location or work type.
+- `company`: the employer's name as the ad writes it, without "Inc." or "Ltd". Leave it empty when the
+  ad does not name the employer, such as a job board posting for a partner company.
 
 - `required_tech`: every programming language, framework, database, cloud service, tool and
   technical practice the job asks for, required ones first. Leave out soft skills. When the job

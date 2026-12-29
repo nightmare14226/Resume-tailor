@@ -99,7 +99,7 @@ async function loadRecent() {
   $("recent").replaceChildren(...recent.slice(0, 8).map(item => el("li", {}, el("a", { href: `#result/${item.id}` },
     el("strong", {}, item.title),
     el("span", { className: "score" }, String(item.score)),
-    el("span", { className: "soft small" }, `${baseName(item.base_resume_id)}, ${day.format(item.created * 1000)}`)))));
+    el("span", { className: "soft small" }, [item.company, baseName(item.base_resume_id), day.format(item.created * 1000)].filter(Boolean).join(", "))))));
 }
 
 /* Result */
@@ -167,7 +167,7 @@ function showResult(result) {
   $("result").replaceChildren(
     el("div", { className: "head" },
       el("div", {}, title, el("p", { className: "soft" }, `From ${baseName(selection.base_resume_id)}, ${how}. ${result.pages} ${result.pages === 1 ? "page" : "pages"}.`)),
-      el("div", { className: "actions" }, el("a", { className: "button second", href: "#tailor" }, "Tailor another"), el("a", { className: "button", href: url, download: "resume.pdf" }, "Download PDF"))),
+      el("div", { className: "actions" }, el("a", { className: "button second", href: "#tailor" }, "Tailor another"), el("a", { className: "button", href: url, download: result.file_name }, "Download PDF"))),
     el("div", { className: "result" }, frame, review));
 }
 

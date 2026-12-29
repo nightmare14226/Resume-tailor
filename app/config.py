@@ -10,7 +10,11 @@ MIN_PASSWORD = 12
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=ROOT / ".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=ROOT / ".env",
+        extra="ignore",
+        hide_input_in_errors=True,  # The input holds the keys, and errors go to the log.
+    )
 
     anthropic_api_key: str = ""
     typesafe_api_key: str = ""
@@ -33,9 +37,11 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _needs_password_online(self) -> Settings:
         if self.is_online and len(self.app_password) < MIN_PASSWORD:
+            found = len(self.app_password)
+            now = f"It has {found}." if found else "It is empty or not set."
             raise ValueError(
-                f"Set APP_PASSWORD to at least {MIN_PASSWORD} characters: without it, "
-                "anyone who finds the address can read every resume."
+                f"Set APP_PASSWORD to at least {MIN_PASSWORD} characters. {now} "
+                "Without it, anyone who finds the address can read every resume."
             )
         return self
 

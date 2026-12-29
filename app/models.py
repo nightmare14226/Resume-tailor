@@ -1,4 +1,6 @@
-from pydantic import BaseModel
+import re
+
+from pydantic import BaseModel, computed_field
 
 
 class Job(BaseModel):
@@ -87,6 +89,7 @@ class AddedSkill(BaseModel):
 
 class TailoredContent(BaseModel):
     job_title: str
+    company: str
     required_tech: list[TechNeed]
     keywords: list[TechNeed]
     drop_skills: list[str]
@@ -128,6 +131,7 @@ class Usage(BaseModel):
 class ResultSummary(BaseModel):
     id: str
     title: str
+    company: str
     base_resume_id: str
     score: int
     created: float
@@ -149,7 +153,19 @@ class Result(BaseModel):
     on_your_word: list[str] = []
     """Skills added because the candidate says they have them. The base resume lacks them."""
     job_title: str = ""
+    company: str = ""
+    """The employer, or empty when the job ad does not name it."""
     required_tech: list[TechNeed] = []
     keywords: list[TechNeed] = []
     usage: Usage
     pages: int
+
+    @computed_field
+    @property
+    def file_name(self) -> str:
+        """The candidate and the company, and nothing about the job or its technologies."""
+        name = self.resume.name
+        if name.isupper():
+            name = name.title()
+        words = re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", f"{name} {self.company}").split()
+        return ("-".join(words)[:120].strip("-.") or "resume") + ".pdf"

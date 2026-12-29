@@ -71,6 +71,7 @@ def web(settings, python_base, java_base, monkeypatch):
 
 GOOD = {
     "job_title": "Senior Java Engineer",
+    "company": "Fabrikam",
     "keywords": [
         {"asked": "payment services", "resume": "payment services"},
         {"asked": "not in the job", "resume": "Java"},
@@ -330,8 +331,16 @@ def test_other_websites_cannot_send_changes(web):
 
 @pytest.mark.parametrize("password", ["", "too short"])
 def test_the_app_does_not_start_online_without_a_password(password):
-    with pytest.raises(ValueError, match="APP_PASSWORD"):
-        Settings(_env_file=None, app_host="0.0.0.0", app_password=password)
+    with pytest.raises(ValueError, match="APP_PASSWORD") as error:
+        Settings(
+            _env_file=None,
+            app_host="0.0.0.0",
+            app_password=password,
+            anthropic_api_key="secret-key",
+        )
+    message = str(error.value)
+    assert ("It has 9." if password else "not set") in message
+    assert "secret" not in message and "too short" not in message
 
 
 def test_a_base_resume_moves_as_json(web, java_base):
@@ -343,3 +352,38 @@ def test_a_base_resume_moves_as_json(web, java_base):
     assert web.post("/api/base-resumes/json", files=file).status_code == 409
     bad = {"file": ("a.json", b'{"name": 1}')}
     assert web.post("/api/base-resumes/json", files=bad).status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("name", "company", "file_name"),
+    [
+        ("Ada Example", "CI&T", "Ada-Example-CI&T.pdf"),
+        ("ADA EXAMPLE", "Fabrikam", "Ada-Example-Fabrikam.pdf"),
+        ("Zoë d'Example", "", "Zoë-d'Example.pdf"),
+        ("Ada", '../a\\b: "c"\n', "Ada-..-a-b-c.pdf"),
+        ("", "", "resume.pdf"),
+    ],
+)
+def test_file_is_named_after_the_person_and_company(
+    web, monkeypatch, name, company, file_name
+):
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(GOOD))
+    answer = web.post("/api/tailor", json={"job_description": JD}).json()
+    assert answer["company"] == ""  # The ad never says Fabrikam.
+    result = Store(main.settings).load_result(answer["id"])
+    result.resume.name, result.company = name, company
+    assert result.file_name == file_name
+    Store(main.settings).update_result(result, b"%PDF-1.7")
+    header = web.get(f"/api/results/{result.id}/resume.pdf").headers
+    assert "inline" in header["content-disposition"]
+    assert "Java" not in header["content-disposition"]
+
+
+def test_company_is_read_from_the_job_ad(web, monkeypatch):
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(GOOD))
+    job = {"job_description": f"Fabrikam is hiring. {JD}"}
+    answer = web.post("/api/tailor", json=job).json()
+    assert answer["file_name"] == "Ada-Example-Fabrikam.pdf"
+    assert web.get("/api/results").json()[0]["company"] == "Fabrikam"
+    pdf = web.get(f"/api/results/{answer['id']}/resume.pdf")
+    assert "Ada-Example-Fabrikam.pdf" in pdf.headers["content-disposition"]

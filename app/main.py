@@ -238,6 +238,7 @@ async def tailor(request: TailorRequest) -> Result:
         skills_kept=skills_kept,
         on_your_word=added,
         job_title=content.job_title,
+        company=content.company,
         required_tech=content.required_tech,
         keywords=content.keywords,
         usage=usage,
@@ -280,12 +281,17 @@ async def not_mine(result_id: str, request: NotMine) -> Result:
 
 @app.get("/api/results/{result_id}/resume.pdf")
 async def result_pdf(result_id: str) -> FileResponse:
-    path = Store(settings).result_file(result_id, "resume.pdf")
+    store = Store(settings)
+    path = store.result_file(result_id, "resume.pdf")
+    try:
+        name = store.load_result(result_id).file_name
+    except ServiceError:
+        name = "resume.pdf"  # Made by an older version of the app.
     return FileResponse(
         path,
         media_type="application/pdf",
         content_disposition_type="inline",
-        filename="resume.pdf",
+        filename=name,
     )
 
 

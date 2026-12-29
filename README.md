@@ -6,7 +6,7 @@ Paste a job description and get a tailored resume PDF.
 2. **Claude** gets that resume, the job description and [the tailoring prompt](prompts/tailoring.md), and returns the new wording as JSON. To save tokens, it only writes the bullets it changes. In the two most recent jobs, bullets about leading, architecture and mentoring always stay.
 3. **The match check** keeps at least 90% of the skills, puts the ones the job asks for first, adds the job's own word next to a skill that proves it ("Java (JVM)"), and brings back any work that proves a technology the job asks for. It then shows how many of them the resume covers.
 4. **The truth check** puts the original text back wherever the new wording adds a number or technology that the resume doesn't support. Employers, titles, dates and contact details always come from the base resume.
-5. **The PDF generator** turns the JSON into an A4 PDF.
+5. **The PDF generator** turns the JSON into an A4 PDF. The file is named after the person and the company, such as `Ada-Example-Fabrikam.pdf`. If the job ad does not name the company, it is just the person's name.
 
 ## Run it
 

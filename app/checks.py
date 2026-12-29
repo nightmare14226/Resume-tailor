@@ -71,7 +71,7 @@ def _job_only_names(job_description: str) -> set[str]:
 def clean(
     content: TailoredContent, base: Resume, job_description: str
 ) -> TailoredContent:
-    """Keep only keywords the job really uses, and only proof the resume really has."""
+    """Keep only what the job really says, and only proof the resume really has."""
     held = ats.as_text(base)
     tech, keywords, seen = [], [], set()
     for needs, kept in ((content.required_tech, tech), (content.keywords, keywords)):
@@ -83,7 +83,12 @@ def clean(
             seen.add(key)
             proof = need.resume if ats.mentions(held, need.resume) else ""
             kept.append(TechNeed(asked=need.asked.strip(), resume=proof.strip()))
-    return content.model_copy(update={"required_tech": tech, "keywords": keywords})
+    company = content.company.strip()
+    if not ats.mentions(job_description, company):
+        company = ""
+    return content.model_copy(
+        update={"required_tech": tech, "keywords": keywords, "company": company}
+    )
 
 
 def _problem(

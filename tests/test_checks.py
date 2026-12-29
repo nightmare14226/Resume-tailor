@@ -14,6 +14,7 @@ JD = "We need Java, Spring Boot and Kubernetes. You will build scalable services
 def content(bullets, summary="", needs=(), drop=(), keywords=()):
     return TailoredContent(
         job_title="",
+        company="",
         keywords=[TechNeed(asked=a, resume=r) for a, r in keywords],
         required_tech=[TechNeed(asked=term or "Kotlin", resume=term) for term in needs],
         drop_skills=list(drop),
