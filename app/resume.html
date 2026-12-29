@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>{{ r.name }}</title>
+<style>
+  @page { size: A4; margin: 14mm 15mm; }
+  body { font: 10pt/1.36 Arial, "Liberation Sans", sans-serif; color: #1b1f24; margin: 0; }
+  header { text-align: center; margin-bottom: 9pt; }
+  h1 { font-size: 19pt; margin: 0; }
+  .headline { font-weight: bold; margin: 2pt 0; }
+  .contact { font-size: 9pt; }
+  a { color: inherit; }
+  h2 { font-size: 11pt; margin: 11pt 0 5pt; padding-bottom: 2pt; border-bottom: 1px solid #8b949e; break-after: avoid; }
+  p { margin: 0 0 3pt; }
+  .skills { margin: 0 0 1pt; font-size: 9.5pt; }
+  article { margin-bottom: 8pt; }
+  .row { display: flex; justify-content: space-between; gap: 12pt; break-after: avoid; }
+  .row span:last-child { white-space: nowrap; }
+  h3 { font-size: 10pt; margin: 0; }
+  .context, .tech { font-size: 9pt; color: #3d444d; }
+  .context { break-after: avoid; }
+  ul { margin: 2pt 0 3pt; padding-left: 13pt; }
+  li { margin-bottom: 1.5pt; break-inside: avoid; }
+</style>
+<header>
+  <h1>{{ r.name }}</h1>
+  <div class="headline">{{ r.headline }}</div>
+  <div class="contact">{{ [r.location, r.phone, r.email] | select | join(" | ") }}</div>
+  <div class="contact">{% for link in r.links if link.startswith("https://") or link.startswith("http://") %}{% if not loop.first %} | {% endif %}<a href="{{ link }}">{{ link.split("://", 1)[1] }}</a>{% endfor %}</div>
+</header>
+<h2>Summary</h2>
+<p>{{ r.summary }}</p>
+{% if r.skills %}<h2>Technical Skills</h2>
+{% for group in r.skills %}<p class="skills"><b>{{ group.name }}:</b> {{ group["items"] | join(", ") }}</p>{% endfor %}{% endif %}
+<h2>Experience</h2>
+{% for job in r.jobs %}
+<article>
+  <div class="row"><h3>{{ job.title }}, {{ job.company }}</h3><span>{{ job.years }}</span></div>
+  {% set short = job.context | select("short_line") | list %}
+  <p class="context">{{ ([job.location] + short) | select | join(" | ") }}</p>
+  {% for line in job.context if line not in short %}<p class="context">{{ line }}</p>{% endfor %}
+  <ul>{% for bullet in job.bullets %}<li>{{ bullet }}</li>{% endfor %}</ul>
+  {% if job.tech %}<p class="tech"><b>Technologies:</b> {{ job.tech }}</p>{% endif %}
+</article>
+{% endfor %}
+{% if r.education %}<h2>Education</h2>
+{% for e in r.education %}<div class="row"><span><b>{{ e.degree }}</b>, {{ e.school }}</span><span>{{ e.years }}</span></div>{% endfor %}{% endif %}
+{% if r.certifications %}<h2>Certifications</h2>
+<ul>{% for c in r.certifications %}<li>{% if c.url.startswith("https://") or c.url.startswith("http://") %}<a href="{{ c.url }}">{{ c.name }}</a>{% else %}{{ c.name }}{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% if r.languages %}<h2>Languages</h2>
+<p>{{ r.languages | join("; ") }}</p>{% endif %}
+</html>

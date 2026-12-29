@@ -1,0 +1,68 @@
+# Resume Tailor
+
+Paste a job description and get a tailored resume PDF.
+
+1. **Jev** reads the job description and picks the best base resume. With one base resume this step is skipped, and you can always choose the resume yourself.
+2. **Claude** gets that resume, the job description and [the tailoring prompt](prompts/tailoring.md), and returns the new wording as JSON. To save tokens, it only writes the bullets it changes. In the two most recent jobs, bullets about leading, architecture and mentoring always stay.
+3. **The match check** keeps at least 90% of the skills, puts the ones the job asks for first, adds the job's own word next to a skill that proves it ("Java (JVM)"), and brings back any work that proves a technology the job asks for. It then shows how many of them the resume covers.
+4. **The truth check** puts the original text back wherever the new wording adds a number or technology that the resume doesn't support. Employers, titles, dates and contact details always come from the base resume.
+5. **The PDF generator** turns the JSON into an A4 PDF.
+
+## Run it
+
+You need [uv](https://docs.astral.sh/uv/) and Google Chrome.
+
+```sh
+cp .env.example .env    # then add your keys
+uv run python -m app.main
+```
+
+Open <http://localhost:8100>. Restart after changing `.env`.
+
+| Key | Used for | Where to get it |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | Tailoring, and reading uploaded resume PDFs | <https://platform.claude.com> |
+| `TYPESAFE_API_KEY` | Jev, once there are two or more base resumes | <https://console.typesafe.ai/keys> |
+
+## ATS score
+
+Applicant tracking systems (ATS) search for literal words. The score is an estimate: 70% for the job's keywords found word for word (technologies count double), 15% for the job title in the headline and 15% for having every standard section. It is shown for the base resume and the tailored one. Keywords that the resume does not show are listed as missing.
+
+## Skills you have but did not list
+
+Set `"has_job_skills": true` in a base resume's JSON when you have the skills that your jobs ask for, even if the resume does not list them all. The app then adds them to the skills list in the job's own words, never to a bullet, because it does not know in which job you used them. The page lists what it added. **Not mine** removes a skill, without using Claude, and saves it in `not_my_skills` so that it is never added again.
+
+This is off for a new base resume. Turn it on only for someone who has said so.
+
+## Tokens
+
+Each result shows the tokens it used. The prompt and the base resume are reused at a lower price for 5 minutes, so tailoring to several jobs in a row costs less. Adding a base resume uses Claude once.
+
+## Base resumes
+
+Each base resume is one JSON file in `data/base_resumes/`, and that file is what the app uses. Edit it to change a skill or a bullet: the next resume uses the change, with no restart and no Claude call. To add a resume from a PDF, upload it on the page, which creates the JSON. A PDF copied into the folder is not read.
+
+## Where things are
+
+| Path | What it holds |
+|---|---|
+| `prompts/tailoring.md` | The tailoring prompt. Edits apply to the next resume. |
+| `app/selector.py` | The Jev call |
+| `app/writer.py` | The Claude calls |
+| `app/ats.py` | Keyword matching, the headline and the ATS score. The word tables at the top are safe to extend. |
+| `app/checks.py` | The match check and the truth check |
+| `app/resume.html`, `app/pdf.py` | The resume layout and PDF |
+| `data/` | Base resumes and results. Personal data, never committed. |
+
+## Not ready for other users yet
+
+There are no accounts: anyone who can open the app sees every resume in it. It therefore only answers on this computer. Before you host it, add sign-in, separate storage for each user, a way to delete results, and usage limits.
+
+The truth check catches new numbers and technology names. It can't catch every exaggeration, so read each resume before you send it.
+
+## Test
+
+```sh
+uv run pytest
+uv run ruff check .
+```

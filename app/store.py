@@ -1,0 +1,66 @@
+"""Files on disk: data/base_resumes/<id>.json and data/results/<id>/."""
+
+import re
+from pathlib import Path
+
+from app.config import ServiceError, Settings
+from app.models import BaseResume, Result
+
+
+def slug(label: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
+
+
+class Store:
+    def __init__(self, settings: Settings):
+        self.bases = settings.data_dir / "base_resumes"
+        self.results = settings.data_dir / "results"
+        self.bases.mkdir(parents=True, exist_ok=True)
+        self.results.mkdir(parents=True, exist_ok=True)
+
+    def list_bases(self) -> list[BaseResume]:
+        return [
+            BaseResume.model_validate_json(path.read_text(encoding="utf-8"))
+            for path in sorted(self.bases.glob("*.json"))
+        ]
+
+    def check_new_label(self, label: str) -> str:
+        """Return the id for a new base resume, or fail if the name is unusable or taken."""
+        new_id = slug(label)
+        if not new_id:
+            raise ServiceError("Give the resume a name with letters or numbers.", 400)
+        if (self.bases / f"{new_id}.json").exists():
+            raise ServiceError(f'A base resume named "{label}" already exists.', 409)
+        return new_id
+
+    def save_base(self, base: BaseResume) -> None:
+        path = self.bases / f"{base.id}.json"
+        path.write_text(base.model_dump_json(indent=1), encoding="utf-8")
+
+    def delete_base(self, base_id: str) -> None:
+        if base_id not in {base.id for base in self.list_bases()}:
+            raise ServiceError("That base resume does not exist.", 404)
+        (self.bases / f"{base_id}.json").unlink()
+
+    def save_result(self, result: Result, pdf: bytes, job_description: str) -> None:
+        folder = self.results / result.id
+        folder.mkdir()
+        (folder / "job.txt").write_text(job_description, encoding="utf-8")
+        self.update_result(result, pdf)
+
+    def update_result(self, result: Result, pdf: bytes) -> None:
+        folder = self.results / result.id
+        (folder / "result.json").write_text(
+            result.model_dump_json(indent=1), encoding="utf-8"
+        )
+        (folder / "resume.pdf").write_bytes(pdf)
+
+    def load_result(self, result_id: str) -> Result:
+        path = self.result_file(result_id, "result.json")
+        return Result.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def result_file(self, result_id: str, name: str) -> Path:
+        path = self.results / result_id / name
+        if not re.fullmatch(r"[0-9a-f]{32}", result_id) or not path.is_file():
+            raise ServiceError("That result does not exist.", 404)
+        return path

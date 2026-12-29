@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Resume Tailor</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: light dark; --bg: light-dark(#f7f8fa, #14171b); --card: light-dark(#fff, #1d2126);
+    --text: light-dark(#1b1f24, #e8eaed); --muted: light-dark(#57606a, #a0a8b2); --line: light-dark(#d5dae0, #363c44);
+    --blue: light-dark(#1a62d6, #7eaefc); --on-blue: light-dark(#fff, #10203a); --warn: light-dark(#8a4b00, #f0b45f); }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 1240px; margin: 0 auto; padding: 28px 20px 60px; display: grid; gap: 24px;
+    grid-template-columns: minmax(320px, 5fr) minmax(0, 7fr); align-items: start; }
+  h1 { grid-column: 1 / -1; font-size: 24px; margin: 0; }
+  h2 { font-size: 17px; margin: 0 0 12px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 20px; }
+  .left { display: grid; gap: 24px; }
+  label { display: block; font-weight: 600; margin: 0 0 6px; }
+  textarea, input, select { width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line);
+    border-radius: 6px; padding: 9px 10px; margin-bottom: 14px; }
+  textarea#jd { min-height: 260px; resize: vertical; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 6px; padding: 10px 16px; background: var(--blue); color: var(--on-blue); cursor: pointer; }
+  button:disabled { opacity: .55; cursor: default; }
+  button.plain { background: none; color: var(--blue); padding: 4px; }
+  :focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+  .muted { color: var(--muted); } .warn { color: var(--warn); }
+  ul { margin: 6px 0 14px; padding-left: 20px; }
+  .bases { list-style: none; padding: 0; } .bases li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .chips { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+  .chips li { border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px 2px 10px; }
+  iframe { width: 100%; height: 900px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  .links a { color: var(--blue); margin-right: 16px; }
+  @media (max-width: 860px) { main { grid-template-columns: minmax(0, 1fr); } iframe { height: 560px; } }
+</style>
+<main>
+  <h1>Resume Tailor</h1>
+  <div class="left">
+    <section>
+      <form id="tailor">
+        <label for="jd">Job description</label>
+        <textarea id="jd" required minlength="100" maxlength="40000" placeholder="Paste the full job description"></textarea>
+        <label for="base">Base resume</label>
+        <select id="base"><option value="">Let Jev choose</option></select>
+        <button>Tailor resume</button>
+        <p id="status" role="status" class="muted"></p>
+      </form>
+    </section>
+    <section>
+      <h2>Base resumes</h2>
+      <ul id="bases" class="bases"></ul>
+      <form id="add">
+        <label for="label">Name</label>
+        <input id="label" name="label" required maxlength="60" placeholder="Java">
+        <label for="description">Which jobs is it for?</label>
+        <input id="description" name="description" required maxlength="400" placeholder="Backend jobs using Java and Spring Boot">
+        <label for="file">Resume PDF</label>
+        <input id="file" name="file" type="file" accept="application/pdf" required>
+        <button>Add base resume</button>
+        <p id="addStatus" role="status" class="muted"></p>
+      </form>
+    </section>
+  </div>
+  <section id="result"><p class="muted">Your tailored resume appears here.</p></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
+const list = items => { const u = el("ul"); items.forEach(i => u.append(el("li", i))); return u; };
+let bases = [];
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  if (response.ok) return response.status === 204 ? null : response.json();
+  const body = await response.json().catch(() => ({}));
+  throw new Error(typeof body.detail === "string" ? body.detail : "Check the form: a field is missing, too short or too long.");
+}
+
+async function loadBases() {
+  bases = await api("/api/base-resumes");
+  $("base").replaceChildren(new Option("Let Jev choose", ""), ...bases.map(b => new Option(b.label, b.id)));
+  $("bases").replaceChildren(...bases.map(b => {
+    const li = el("li"), text = el("div");
+    text.append(el("strong", b.label), el("div", b.description, "muted"));
+    const remove = el("button", "Delete", "plain"); remove.setAttribute("aria-label", "Delete " + b.label);
+    remove.onclick = async () => {
+      if (!confirm(`Delete the base resume "${b.label}"?`)) return;
+      try { await api("/api/base-resumes/" + b.id, { method: "DELETE" }); await loadBases(); }
+      catch (e) { $("addStatus").textContent = e.message; }
+    };
+    li.append(text, remove); return li;
+  }));
+}
+
+function show(r) {
+  const name = id => bases.find(b => b.id === id)?.label ?? id, s = r.selection, box = $("result");
+  const how = { jev: `Jev chose it with ${Math.round(s.confidence * 100)}% confidence.`, manual: "You chose it.", only_one: "It is the only base resume, so Jev was not needed." }[s.method];
+  box.replaceChildren(el("h2", "Tailored from: " + name(s.base_resume_id)), el("p", how, "muted"));
+  if (s.method === "jev") box.append(list(Object.entries(s.probabilities).sort((a, b) => b[1] - a[1]).map(([id, p]) => `${name(id)}: ${Math.round(p * 100)}%`)));
+  if (s.uncertain) box.append(el("p", "Jev was not sure. Check that this is the right base resume, or choose one yourself.", "warn"));
+  const a = r.ats, b = r.ats_before;
+  box.append(el("h2", `ATS score: ${b.total} → ${a.total} of 100`));
+  box.append(el("p", `An estimate, comparing your base resume with this one. Keyword match: ${b.keyword_match}% → ${a.keyword_match}%. Job title in the headline: ${a.title_match ? "yes" : "no"}.`, "muted"));
+  if (a.missing.length) box.append(list([`Keywords still missing: ${a.missing.join(", ")}. Add one to your base resume if it is true.`]));
+  const n = r.coverage.length, on = r.coverage.filter(c => c.shown_in !== "missing").length;
+  const names = where => r.coverage.filter(c => c.shown_in === where).map(c => c.asked + (c.proof && !c.asked.toLowerCase().includes(c.proof.toLowerCase()) ? ` (${c.proof})` : "")).join(", ");
+  if (n) {
+    box.append(el("h2", `Technology match: ${on} of ${n} (${Math.round(on / n * 100)}%)`));
+    box.append(list([["Shown in your work", "experience"], ["Only in your skills list", "skills"], ["Not on your resume", "missing"]].filter(([, w]) => names(w)).map(([t, w]) => `${t}: ${names(w)}`)));
+  }
+  box.append(el("p", `Skills kept: ${Math.round(r.skills_kept * 100)}%. Claude tokens: ${r.usage.input_tokens.toLocaleString()} in (${r.usage.cached_tokens.toLocaleString()} reused), ${r.usage.output_tokens.toLocaleString()} out.`, "muted"));
+  if (r.on_your_word.length) {
+    const added = el("ul", "", "chips");
+    r.on_your_word.forEach(skill => {
+      const li = el("li"), remove = el("button", "Not mine", "plain"); remove.setAttribute("aria-label", "Not mine: " + skill);
+      remove.onclick = async () => {
+        added.querySelectorAll("button").forEach(b => b.disabled = true);
+        try { show(await api(`/api/results/${r.id}/not-mine`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ skill }) })); }
+        catch (e) { note.className = "warn"; note.textContent = e.message; added.querySelectorAll("button").forEach(b => b.disabled = false); }
+      };
+      li.append(el("span", skill), remove); added.append(li);
+    });
+    const note = el("p", "The job asks for these and your base resume does not list them. Remove any that you could not explain in an interview. The app will not add it again.", "muted");
+    box.append(el("h2", `Added on your word: ${r.on_your_word.length}`), note, added);
+  }
+  if (r.gaps.length) box.append(el("h2", "Not shown in any job: prepare an example"), list(r.gaps));
+  if (r.corrections.length) box.append(el("h2", "Claims removed by the truth check"), list(r.corrections.map(c => `${c.where}: ${c.reason}`)));
+  const links = el("p", "", "links"), url = `/api/results/${r.id}/resume`;
+  const pdf = el("a", `Download PDF (${r.pages} ${r.pages === 1 ? "page" : "pages"})`); pdf.href = url + ".pdf"; pdf.download = "resume.pdf";
+  const json = el("a", "View JSON"); json.href = url + ".json"; json.target = "_blank";
+  links.append(pdf, json);
+  const frame = el("iframe"); frame.src = `${url}.pdf?v=${r.on_your_word.length}#navpanes=0&view=FitH`; frame.title = "Tailored resume";
+  box.append(links, frame);
+}
+
+function onSubmit(form, status, waiting, run) {
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector("button"); button.disabled = true; $(status).className = "muted"; $(status).textContent = waiting;
+    try { await run(); $(status).textContent = "Done."; }
+    catch (e) { $(status).className = "warn"; $(status).textContent = e.message; }
+    finally { button.disabled = false; }
+  };
+}
+
+onSubmit($("tailor"), "status", "Choosing the resume and tailoring it. This can take a minute or more.", async () =>
+  show(await api("/api/tailor", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ job_description: $("jd").value, base_resume_id: $("base").value || null }) })));
+onSubmit($("add"), "addStatus", "Reading the PDF.", async () => {
+  await api("/api/base-resumes", { method: "POST", body: new FormData($("add")) }); $("add").reset(); await loadBases();
+});
+
+(async () => {
+  try {
+    await loadBases();
+    const keys = await api("/api/status"), missing = [!keys.claude && "ANTHROPIC_API_KEY", !keys.jev && bases.length > 1 && "TYPESAFE_API_KEY"].filter(Boolean);
+    if (missing.length) { $("status").className = "warn"; $("status").textContent = `Add ${missing.join(" and ")} to the .env file, then restart.`; }
+  } catch (e) { $("status").textContent = e.message; }
+})();
+</script>
+</html>

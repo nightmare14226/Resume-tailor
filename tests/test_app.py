@@ -1,0 +1,250 @@
+"""The whole path, with the real Anthropic SDK and a real PDF. Only the network is replaced."""
+
+import io
+import json
+
+import anthropic
+import httpx2
+import pytest
+from fastapi.testclient import TestClient
+from pypdf import PdfReader
+
+from app import main, writer
+from app.models import Selection
+from app.store import Store
+
+JD = (
+    "Senior Java Engineer. You will build payment services with Java and Spring Boot. "
+    * 3
+)
+
+
+def claude(answer, stop_reason="end_turn", status=200, seen=None):
+    def handle(request):
+        if seen is not None:
+            seen.append(json.loads(request.content))
+        if status != 200:
+            return httpx2.Response(
+                status,
+                json={"type": "error", "error": {"type": "api_error", "message": "x"}},
+            )
+        text = answer if isinstance(answer, str) else json.dumps(answer)
+        return httpx2.Response(
+            200,
+            json={
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-opus-5-6",
+                "stop_reason": stop_reason,
+                "stop_sequence": None,
+                "content": [{"type": "text", "text": text}] if text else [],
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        )
+
+    return anthropic.AsyncAnthropic(
+        api_key="test",
+        max_retries=0,
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
+    )
+
+
+@pytest.fixture
+def web(settings, python_base, java_base, monkeypatch):
+    monkeypatch.setattr(main, "settings", settings)
+    for base in (python_base, java_base):
+        Store(settings).save_base(base)
+
+    async def pick_java(job_description, bases, settings):
+        return Selection(
+            base_resume_id="java",
+            method="jev",
+            confidence=0.9,
+            probabilities={"java": 0.95, "python-ai": 0.05},
+        )
+
+    monkeypatch.setattr(main.selector, "select_base_resume", pick_java)
+    return TestClient(main.app, base_url="http://localhost")
+
+
+GOOD = {
+    "job_title": "Senior Java Engineer",
+    "keywords": [
+        {"asked": "payment services", "resume": "payment services"},
+        {"asked": "not in the job", "resume": "Java"},
+    ],
+    "required_tech": [
+        {"asked": "Java", "resume": "Java"},
+        {"asked": "Kubernetes", "resume": ""},
+    ],
+    "drop_skills": [],
+    "add_skills": [
+        {"skill": "Kubernetes", "group": "Tools"},
+        {"skill": "gRPC", "group": "Tools"},
+        {"skill": "Agile", "group": "Made up"},
+        {"skill": "8 years", "group": "Tools"},
+    ],
+    "summary": "Software engineer with 8 years of backend work in Java.",
+    "bullets": [
+        {
+            "source": 0,
+            "text": "Delivered payment services in Java and Spring Boot.",
+        }
+    ],
+    "gaps": ["Kubernetes"],
+}
+
+
+def test_job_description_to_pdf(web, monkeypatch):
+    seen = []
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(GOOD, seen=seen))
+    response = web.post("/api/tailor", json={"job_description": JD})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["selection"]["base_resume_id"] == "java"
+    assert (
+        result["gaps"] == ["Kubernetes"]
+        and result["corrections"] == []
+        and result["pages"] == 1
+    )
+
+    sent = seen[0]
+    assert (
+        sent["model"] == "claude-opus-5-6" and sent["output_config"]["effort"] == "low"
+    )
+    assert (
+        sent["output_config"]["format"]["type"] == "json_schema"
+        and sent["fallbacks"] == "default"
+    )
+    resume, job = sent["messages"][0]["content"]
+    assert "Truth" in sent["system"] and JD.strip() in job["text"]
+    assert "[0] Built payment services in Java and Spring Boot." in resume["text"]
+    assert "Languages: English" in resume["text"]
+    assert resume["cache_control"] == {"type": "ephemeral"}
+    assert "ada@example.com" not in json.dumps(
+        sent
+    ) and "Ada Example" not in json.dumps(sent)
+    assert result["usage"] == {
+        "input_tokens": 1,
+        "cached_tokens": 0,
+        "output_tokens": 1,
+    }
+    assert result["skills_kept"] == 1
+    assert [c["shown_in"] for c in result["coverage"]] == ["experience", "missing"]
+    assert result["resume"]["headline"] == "Senior Java Engineer | Java"
+    assert result["ats"]["title_match"] and not result["ats_before"]["title_match"]
+    assert result["ats"]["found"] == ["Java", "payment services"]
+    assert result["ats"]["missing"] == ["Kubernetes"]
+    assert result["ats"]["total"] > result["ats_before"]["total"]
+
+    pdf = web.get(f"/api/results/{result['id']}/resume.pdf")
+    text = PdfReader(io.BytesIO(pdf.content)).pages[0].extract_text()
+    for expected in (
+        "Ada Example",
+        "ada@example.com",
+        "Northwind",
+        "Jan 2022 - Present",
+        "Delivered payment services in Java",
+    ):
+        assert expected in text
+    assert "javascript:" not in text
+    assert (
+        web.get(f"/api/results/{result['id']}/resume.json").json()["resume"]["name"]
+        == "Ada Example"
+    )
+
+
+def test_user_can_choose_the_base_resume(web, monkeypatch):
+    monkeypatch.setattr(
+        writer,
+        "make_client",
+        lambda s: claude({**GOOD, "summary": "", "bullets": []}),
+    )
+    result = web.post(
+        "/api/tailor", json={"job_description": JD, "base_resume_id": "python-ai"}
+    ).json()
+    assert result["selection"]["method"] == "manual"
+    assert result["resume"]["skills"][0]["items"][0] == "Java"  # the job asks for it
+
+
+@pytest.mark.parametrize(
+    "client",
+    [
+        claude(GOOD, stop_reason="max_tokens"),
+        claude("", stop_reason="refusal"),
+        claude("", stop_reason="schema_enforcement_failed"),
+        claude('{"summary": "cut'),
+        claude("", status=401),
+        claude("", status=429),
+        claude("", status=500),
+    ],
+)
+def test_claude_failures_have_a_clear_message(web, monkeypatch, client):
+    monkeypatch.setattr(writer, "make_client", lambda s: client)
+    response = web.post("/api/tailor", json={"job_description": JD})
+    assert (
+        response.status_code in (422, 502, 503)
+        and "Claude" in response.json()["detail"]
+    )
+
+
+def test_upload_reads_a_pdf_into_a_base_resume(web, monkeypatch, java_base):
+    monkeypatch.setattr(
+        writer, "make_client", lambda s: claude(java_base.resume.model_dump())
+    )
+    form = {"label": "Go", "description": "Go jobs"}
+    assert (
+        web.post(
+            "/api/base-resumes", data=form, files={"file": ("a.pdf", b"not a pdf")}
+        ).status_code
+        == 400
+    )
+    assert (
+        web.post(
+            "/api/base-resumes", data=form, files={"file": ("a.pdf", b"%PDF-1.7")}
+        ).status_code
+        == 201
+    )
+    assert (
+        web.post(
+            "/api/base-resumes", data=form, files={"file": ("a.pdf", b"%PDF-1.7")}
+        ).status_code
+        == 409
+    )
+    assert web.delete("/api/base-resumes/go").status_code == 204
+    assert web.delete("/api/base-resumes/go").status_code == 404
+
+
+def test_bad_requests(web):
+    assert web.post("/api/tailor", json={"job_description": "short"}).status_code == 422
+    assert web.get("/api/results/..%2F..%2Fx/resume.pdf").status_code == 404
+    assert web.get("/api/status", headers={"host": "evil.example"}).status_code == 400
+
+
+def test_skills_are_added_only_on_the_candidates_word(web, monkeypatch, java_base):
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(GOOD))
+    job = {"job_description": JD + " Kubernetes, Agile and 8 years of experience."}
+    assert web.post("/api/tailor", json=job).json()["on_your_word"] == []
+
+    store = Store(main.settings)
+    java_base.has_job_skills = True
+    store.save_base(java_base)
+    result = web.post("/api/tailor", json=job).json()
+    # gRPC is not in the job, and years are not a skill.
+    assert result["on_your_word"] == ["Kubernetes", "Agile"]
+    groups = {g["name"]: g["items"] for g in result["resume"]["skills"]}
+    assert "Kubernetes" in groups["Tools"]
+    assert groups["Engineering practices"] == ["Agile"]
+    assert result["coverage"][1]["shown_in"] == "skills"
+    assert "Kubernetes" not in json.dumps(result["resume"]["jobs"])
+
+    path = f"/api/results/{result['id']}"
+    less = web.post(f"{path}/not-mine", json={"skill": "Kubernetes"}).json()
+    assert less["on_your_word"] == ["Agile"]
+    assert less["ats"]["total"] < result["ats"]["total"]
+    page = PdfReader(io.BytesIO(web.get(f"{path}/resume.pdf").content)).pages[0]
+    assert "Kubernetes" not in page.extract_text()
+    assert web.post(f"{path}/not-mine", json={"skill": "Java"}).status_code == 404
+    again = web.post("/api/tailor", json=job).json()
+    assert again["on_your_word"] == ["Agile"]

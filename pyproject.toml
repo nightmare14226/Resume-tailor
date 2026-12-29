@@ -1,0 +1,29 @@
+[project]
+name = "resume-tailor"
+version = "0.1.0"
+description = "Job description in, tailored resume PDF out: Jev picks the base resume, Claude tailors it."
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=1.0",
+    "fastapi",
+    "httpx",
+    "jinja2",
+    "playwright",
+    "pydantic>=2",
+    "pydantic-settings",
+    "pypdf",
+    "pypdfium2>=5.16.1",
+    "python-multipart",
+    "uvicorn",
+]
+
+[dependency-groups]
+dev = ["pytest", "pytest-asyncio", "ruff"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+
+[tool.uv]
+package = false
