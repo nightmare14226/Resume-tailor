@@ -59,6 +59,12 @@
         <button>Add base resume</button>
         <p id="addStatus" role="status" class="muted"></p>
       </form>
+      <form id="addJson">
+        <label for="json">Or a resume JSON file from another copy of this app</label>
+        <input id="json" name="file" type="file" accept="application/json,.json" required>
+        <button>Add JSON</button>
+        <p id="jsonStatus" role="status" class="muted"></p>
+      </form>
     </section>
   </div>
   <section id="result"><p class="muted">Your tailored resume appears here.</p></section>
@@ -149,12 +155,15 @@ onSubmit($("tailor"), "status", "Choosing the resume and tailoring it. This can 
 onSubmit($("add"), "addStatus", "Reading the PDF.", async () => {
   await api("/api/base-resumes", { method: "POST", body: new FormData($("add")) }); $("add").reset(); await loadBases();
 });
+onSubmit($("addJson"), "jsonStatus", "Adding it.", async () => {
+  await api("/api/base-resumes/json", { method: "POST", body: new FormData($("addJson")) }); $("addJson").reset(); await loadBases();
+});
 
 (async () => {
   try {
     await loadBases();
     const keys = await api("/api/status"), missing = [!keys.claude && "ANTHROPIC_API_KEY", !keys.jev && bases.length > 1 && "TYPESAFE_API_KEY"].filter(Boolean);
-    if (missing.length) { $("status").className = "warn"; $("status").textContent = `Add ${missing.join(" and ")} to the .env file, then restart.`; }
+    if (missing.length) { $("status").className = "warn"; $("status").textContent = `Add ${missing.join(" and ")} to the .env file or your host's settings, then restart.`; }
   } catch (e) { $("status").textContent = e.message; }
 })();
 </script>

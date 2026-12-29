@@ -1,8 +1,12 @@
+from __future__ import annotations
+
 from pathlib import Path
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
+MIN_PASSWORD = 12
 
 
 class Settings(BaseSettings):
@@ -15,8 +19,25 @@ class Settings(BaseSettings):
     jev_model: str = "jev-latest"
     jev_url: str = "https://api.typesafe.ai/v1/systemone"
     pdf_browser_channel: str = "chrome"
+    app_host: str = "127.0.0.1"
+    port: int = 8100
+    app_password: str = ""
+    """Asked for on every page when set. Required once the app answers other computers."""
     data_dir: Path = ROOT / "data"
     prompt_file: Path = ROOT / "prompts" / "tailoring.md"
+
+    @property
+    def is_online(self) -> bool:
+        return self.app_host not in ("127.0.0.1", "localhost")
+
+    @model_validator(mode="after")
+    def _needs_password_online(self) -> Settings:
+        if self.is_online and len(self.app_password) < MIN_PASSWORD:
+            raise ValueError(
+                f"Set APP_PASSWORD to at least {MIN_PASSWORD} characters: without it, "
+                "anyone who finds the address can read every resume."
+            )
+        return self
 
 
 class ServiceError(Exception):

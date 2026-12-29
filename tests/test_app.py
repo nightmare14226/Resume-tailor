@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
 from app import main, writer
+from app.config import Settings
 from app.models import Selection
 from app.store import Store
 
@@ -248,3 +249,37 @@ def test_skills_are_added_only_on_the_candidates_word(web, monkeypatch, java_bas
     assert web.post(f"{path}/not-mine", json={"skill": "Java"}).status_code == 404
     again = web.post("/api/tailor", json=job).json()
     assert again["on_your_word"] == ["Agile"]
+
+
+def test_password_guards_everything_but_the_health_check(web, monkeypatch):
+    monkeypatch.setattr(main.settings, "app_password", "correct horse é")
+    for path in ("/", "/api/base-resumes", "/docs", "/openapi.json"):
+        assert web.get(path).status_code == 401
+        assert web.get(path, auth=("me", "wrong")).status_code == 401
+        assert web.get(path, auth=("me", "correct horse é")).status_code == 200
+    for header in ("Basic !!", "Basic", "Bearer x", "Basic OnR5cG8="):
+        assert web.get("/", headers={"authorization": header}).status_code == 401
+    assert web.get("/healthz").text == "ok"
+
+
+def test_other_websites_cannot_send_changes(web):
+    headers = {"sec-fetch-site": "cross-site"}
+    assert web.delete("/api/base-resumes/java", headers=headers).status_code == 403
+    assert web.delete("/api/base-resumes/java").status_code == 204
+
+
+@pytest.mark.parametrize("password", ["", "too short"])
+def test_the_app_does_not_start_online_without_a_password(password):
+    with pytest.raises(ValueError, match="APP_PASSWORD"):
+        Settings(_env_file=None, app_host="0.0.0.0", app_password=password)
+
+
+def test_a_base_resume_moves_as_json(web, java_base):
+    java_base.id, java_base.label, java_base.has_job_skills = "../x", "Moved", True
+    file = {"file": ("a.json", java_base.model_dump_json())}
+    added = web.post("/api/base-resumes/json", files=file)
+    assert added.status_code == 201 and added.json()["id"] == "moved"
+    assert added.json()["has_job_skills"]
+    assert web.post("/api/base-resumes/json", files=file).status_code == 409
+    bad = {"file": ("a.json", b'{"name": 1}')}
+    assert web.post("/api/base-resumes/json", files=bad).status_code == 400

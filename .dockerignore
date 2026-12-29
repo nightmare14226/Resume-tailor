@@ -1,0 +1,7 @@
+# Only what the Dockerfile copies. Keys and resumes never enter the image.
+*
+!app
+!prompts
+!pyproject.toml
+!uv.lock
+**/__pycache__

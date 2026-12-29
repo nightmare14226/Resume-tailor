@@ -1,13 +1,15 @@
 """Job description -> Jev picks the base resume -> Claude tailors it -> JSON -> PDF."""
 
+import base64
+import secrets
 import uuid
 from typing import Annotated
 
 import uvicorn
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from pydantic import BaseModel, Field, ValidationError
 
 from app import ats, checks, pdf, selector, writer
 from app.config import ROOT, ServiceError, Settings
@@ -18,8 +20,41 @@ MAX_UPLOAD = 5 * 1024 * 1024
 
 settings = Settings()
 app = FastAPI(title="Resume Tailor")
-# There is no sign-in yet, so the app only answers on this computer.
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+if not settings.is_online:
+    # Without a password, only this computer may use the app.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+
+
+def _knows_password(request: Request) -> bool:
+    scheme, _, value = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "basic":
+        return False
+    try:
+        _, _, password = base64.b64decode(value, validate=True).partition(b":")
+    except ValueError:
+        return False
+    return secrets.compare_digest(password, settings.app_password.encode())
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next) -> Response:
+    """Ask for the password on every page, and refuse changes sent from other websites."""
+    if request.url.path == "/healthz":
+        return PlainTextResponse("ok")
+    if settings.app_password and not _knows_password(request):
+        return PlainTextResponse(
+            "Password needed.",
+            status_code=401,
+            headers={
+                "WWW-Authenticate": 'Basic realm="Resume Tailor", charset="UTF-8"'
+            },
+        )
+    if (
+        request.method not in ("GET", "HEAD")
+        and request.headers.get("sec-fetch-site", "same-origin") != "same-origin"
+    ):
+        return PlainTextResponse("Refused.", status_code=403)
+    return await call_next(request)
 
 
 @app.exception_handler(ServiceError)
@@ -71,6 +106,24 @@ async def add_base_resume(
         raise ServiceError("Upload the resume as a PDF.", 400)
     resume = await writer.read_resume_pdf(data, writer.make_client(settings), settings)
     base = BaseResume(id=new_id, label=label, description=description, resume=resume)
+    store.save_base(base)
+    return base
+
+
+@app.post("/api/base-resumes/json", status_code=201)
+async def add_base_resume_json(file: Annotated[UploadFile, File()]) -> BaseResume:
+    """Add a file from data/base_resumes/ of another copy of this app. Claude is not used."""
+    store = Store(settings)
+    data = await file.read(MAX_UPLOAD + 1)
+    if len(data) > MAX_UPLOAD:
+        raise ServiceError("The file is larger than 5 MB.", 413)
+    try:
+        base = BaseResume.model_validate_json(data)
+    except ValidationError as error:
+        raise ServiceError(
+            "This is not a base resume JSON file from this app.", 400
+        ) from error
+    base.id = store.check_new_label(base.label)
     store.save_base(base)
     return base
 
@@ -171,4 +224,4 @@ async def result_json(result_id: str) -> FileResponse:
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="127.0.0.1", port=8100)
+    uvicorn.run(app, host=settings.app_host, port=settings.port)

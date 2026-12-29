@@ -1,0 +1,19 @@
+# https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: resume-tailor
+    runtime: docker
+    plan: starter # The free plan has no disk, so it would lose the resumes.
+    region: virginia
+    healthCheckPath: /healthz
+    disk:
+      name: resumes
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false # Render asks for it.
+      - key: TYPESAFE_API_KEY
+        sync: false
+      - key: APP_PASSWORD
+        generateValue: true # Read it in the service's Environment page.

@@ -52,11 +52,22 @@ Each base resume is one JSON file in `data/base_resumes/`, and that file is what
 | `app/ats.py` | Keyword matching, the headline and the ATS score. The word tables at the top are safe to extend. |
 | `app/checks.py` | The match check and the truth check |
 | `app/resume.html`, `app/pdf.py` | The resume layout and PDF |
+| `Dockerfile`, `render.yaml` | Hosting on Render |
 | `data/` | Base resumes and results. Personal data, never committed. |
 
-## Not ready for other users yet
+## Put it on Render
 
-There are no accounts: anyone who can open the app sees every resume in it. It therefore only answers on this computer. Before you host it, add sign-in, separate storage for each user, a way to delete results, and usage limits.
+`render.yaml` describes a paid web service with a 1 GB disk for the resumes and results.
+
+1. In the Render dashboard, choose **New > Blueprint** and pick this repository. Enter the two API keys when it asks.
+2. When the service is live, copy `APP_PASSWORD` from its **Environment** page. Open the address and enter it. The user name can be anything.
+3. Under **Base resumes**, add each JSON file from your own `data/base_resumes/`. They are not in the repository.
+
+The copy on Render and the one on your computer do not share resumes or results.
+
+## One user only
+
+There is one password and no accounts: anyone who has the password sees every resume. Without a password the app only answers on this computer, and it refuses to start online. Before other people use it, add accounts, separate storage for each user, a way to delete results, and usage limits.
 
 The truth check catches new numbers and technology names. It can't catch every exaggeration, so read each resume before you send it.
 
