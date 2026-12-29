@@ -30,9 +30,9 @@ Applicant tracking systems (ATS) search for literal words. The score is an estim
 
 ## Skills you have but did not list
 
-Set `"has_job_skills": true` in a base resume's JSON when you have the skills that your jobs ask for, even if the resume does not list them all. The app then adds them to the skills list in the job's own words, never to a bullet, because it does not know in which job you used them. The page lists what it added. **Not mine** removes a skill, without using Claude, and saves it in `not_my_skills` so that it is never added again.
+Keep **Include the skills each job asks for** on for a base resume when you have the skills that your jobs ask for, even if the resume does not list them all. The app then adds them to the skills list in the job's own words, never to a bullet, because it does not know in which job you used them. The page lists what it added. **Not mine** removes a skill, without using Claude, and saves it in `not_my_skills` so that it is never added again.
 
-This is off for a new base resume. Turn it on only for someone who has said so.
+It is on for a resume you upload as a PDF, and you can change it for each resume under **Base resumes**. A JSON file keeps its own setting, `has_job_skills`. Turn it off for someone who has not said that they have those skills.
 
 ## Tokens
 

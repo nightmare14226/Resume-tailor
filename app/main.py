@@ -150,9 +150,9 @@ async def status() -> dict[str, bool]:
 
 
 @app.get("/api/base-resumes")
-async def list_base_resumes() -> list[dict[str, str]]:
-    bases = Store(settings).list_bases()
-    return [{"id": b.id, "label": b.label, "description": b.description} for b in bases]
+async def list_base_resumes() -> list[dict[str, str | bool]]:
+    shown = {"id", "label", "description", "has_job_skills"}
+    return [base.model_dump(include=shown) for base in Store(settings).list_bases()]
 
 
 @app.post("/api/base-resumes", status_code=201)
@@ -160,6 +160,7 @@ async def add_base_resume(
     label: Annotated[str, Form(min_length=1, max_length=60)],
     description: Annotated[str, Form(min_length=1, max_length=400)],
     file: Annotated[UploadFile, File()],
+    has_job_skills: Annotated[bool, Form()] = False,
 ) -> BaseResume:
     store = Store(settings)
     new_id = store.check_new_label(label)
@@ -169,7 +170,13 @@ async def add_base_resume(
     if not data.startswith(b"%PDF-"):
         raise ServiceError("Upload the resume as a PDF.", 400)
     resume = await writer.read_resume_pdf(data, writer.make_client(settings), settings)
-    base = BaseResume(id=new_id, label=label, description=description, resume=resume)
+    base = BaseResume(
+        id=new_id,
+        label=label,
+        description=description,
+        has_job_skills=has_job_skills,
+        resume=resume,
+    )
     store.save_base(base)
     return base
 
@@ -190,6 +197,19 @@ async def add_base_resume_json(file: Annotated[UploadFile, File()]) -> BaseResum
     base.id = store.check_new_label(base.label)
     store.save_base(base)
     return base
+
+
+class JobSkills(BaseModel):
+    on: bool
+
+
+@app.put("/api/base-resumes/{base_id}/job-skills", status_code=204)
+async def set_job_skills(base_id: str, request: JobSkills) -> None:
+    """Whether the candidate has the skills that jobs ask for, also those not listed."""
+    store = Store(settings)
+    base = store.load_base(base_id)
+    base.has_job_skills = request.on
+    store.save_base(base)
 
 
 @app.delete("/api/base-resumes/{base_id}", status_code=204)

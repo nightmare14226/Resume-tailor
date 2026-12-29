@@ -343,6 +343,32 @@ def test_the_app_does_not_start_online_without_a_password(password):
     assert "secret" not in message and "too short" not in message
 
 
+def test_the_job_skills_rule_is_set_on_the_page(web, monkeypatch, java_base):
+    def is_on(base_id):
+        [base] = [b for b in web.get("/api/base-resumes").json() if b["id"] == base_id]
+        return base["has_job_skills"]
+
+    path = "/api/base-resumes/java/job-skills"
+    for on in (True, False):
+        assert web.put(path, json={"on": on}).status_code == 204
+        assert is_on("java") is on
+    assert Store(main.settings).load_base("java") == java_base
+    missing = web.put("/api/base-resumes/nobody/job-skills", json={"on": True})
+    assert missing.status_code == 404
+
+    async def read(*_):
+        return java_base.resume
+
+    monkeypatch.setattr(writer, "read_resume_pdf", read)
+    monkeypatch.setattr(writer, "make_client", lambda s: None)
+    for label, box in (("On", {"has_job_skills": "true"}), ("Off", {})):
+        form = {"label": label, "description": "Any job", **box}
+        file = {"file": ("a.pdf", b"%PDF-1.7")}
+        added = web.post("/api/base-resumes", data=form, files=file)
+        assert added.status_code == 201
+        assert is_on(label.lower()) is (label == "On")
+
+
 def test_a_base_resume_moves_as_json(web, java_base):
     java_base.id, java_base.label, java_base.has_job_skills = "../x", "Moved", True
     file = {"file": ("a.json", java_base.model_dump_json())}

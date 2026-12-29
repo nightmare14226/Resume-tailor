@@ -39,9 +39,14 @@ class Store:
         path = self.bases / f"{base.id}.json"
         path.write_text(base.model_dump_json(indent=1), encoding="utf-8")
 
+    def load_base(self, base_id: str) -> BaseResume:
+        for base in self.list_bases():
+            if base.id == base_id:
+                return base
+        raise ServiceError("That base resume does not exist.", 404)
+
     def delete_base(self, base_id: str) -> None:
-        if base_id not in {base.id for base in self.list_bases()}:
-            raise ServiceError("That base resume does not exist.", 404)
+        self.load_base(base_id)
         (self.bases / f"{base_id}.json").unlink()
 
     def save_result(self, result: Result, pdf: bytes, job_description: str) -> None:

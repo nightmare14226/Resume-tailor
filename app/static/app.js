@@ -33,8 +33,22 @@ async function loadBases() {
   $("bases").replaceChildren(...bases.map(base => {
     const remove = el("button", { className: "link", type: "button", onclick: () => deleteBase(base) }, "Delete");
     remove.setAttribute("aria-label", `Delete ${base.label}`);
-    return el("li", { className: "resume" }, el("div", {}, el("strong", {}, base.label), el("p", { className: "soft" }, base.description)), remove);
+    return el("li", { className: "resume" }, el("div", {}, el("strong", {}, base.label), el("p", { className: "soft" }, base.description), jobSkillsSwitch(base)), remove);
   }));
+}
+
+function jobSkillsSwitch(base) {
+  const box = el("input", { type: "checkbox", checked: base.has_job_skills });
+  box.setAttribute("aria-label", `Include the skills each job asks for: ${base.label}`);
+  box.onchange = async () => {
+    box.disabled = true;
+    try {
+      await api(`/api/base-resumes/${base.id}/job-skills`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: box.checked }) });
+      base.has_job_skills = box.checked;
+    } catch (error) { box.checked = base.has_job_skills; report("addStatus", error.message); }
+    finally { box.disabled = false; }
+  };
+  return el("label", { className: "check" }, box, "Include the skills each job asks for");
 }
 
 function deleteBase(base) {
@@ -146,6 +160,13 @@ function details(result) {
     el("p", {}, el("a", { href: `/api/results/${result.id}/resume.json`, target: "_blank" }, "View the JSON")));
 }
 
+function missingHelp(baseId) {
+  const isOff = bases.some(base => base.id === baseId && !base.has_job_skills);
+  if (!isOff) return el("p", { className: "soft" }, "Add one to your base resume if it is true.");
+  return el("p", { className: "notice" }, "This base resume does not add skills that it does not list. If you have the skills your jobs ask for, turn on “Include the skills each job asks for” in ",
+    el("a", { href: "#resumes" }, "Base resumes"), ", then tailor again.");
+}
+
 function showResult(result) {
   const { ats, ats_before: before, selection, coverage } = result, url = `/api/results/${result.id}/resume.pdf`;
   const how = { jev: `chosen by Jev with ${percent(selection.confidence)} confidence`, manual: "chosen by you", only_one: "your only base resume" }[selection.method];
@@ -160,7 +181,7 @@ function showResult(result) {
       facts([["Keywords found", `${ats.keyword_match}%`], ["Technologies covered", `${shown} of ${coverage.length}`], ["Job title in the headline", ats.title_match ? "Yes" : "No"]])),
     selection.uncertain && el("p", { className: "notice" }, "The match was not clear. Check that this is the right base resume, or choose one yourself and tailor again."),
     result.on_your_word.length > 0 && addedSkills(result),
-    ats.missing.length > 0 && part("Keywords still missing", el("p", { className: "soft" }, "Add one to your base resume if it is true."), list(ats.missing, "chips missing")),
+    ats.missing.length > 0 && part("Keywords still missing", missingHelp(selection.base_resume_id), list(ats.missing, "chips missing")),
     result.gaps.length > 0 && part("Prepare an example", el("p", { className: "soft" }, "The job asks for these, and no job on your resume shows them."), list(result.gaps)),
     result.corrections.length > 0 && part("Removed by the truth check", list(result.corrections.map(c => `${c.where}: ${c.reason}`))),
     details(result));

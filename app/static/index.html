@@ -74,6 +74,10 @@
           <label for="description">Which jobs is it for?</label>
           <input id="description" name="description" required maxlength="400" placeholder="Backend jobs using Java and Spring Boot">
         </div>
+        <div class="forPdf">
+          <label class="check"><input name="has_job_skills" type="checkbox" value="true" checked aria-describedby="skillsHelp">Include the skills each job asks for</label>
+          <p id="skillsHelp" class="soft small">For skills you have but did not list. They go in the skills list, and you can remove any of them from a result.</p>
+        </div>
         <button class="button">Add resume</button>
         <div id="addStatus" role="status"></div>
       </form>
