@@ -6,7 +6,7 @@ Paste a job description and get a tailored resume PDF.
 2. **Claude** gets that resume, the job description and [the tailoring prompt](prompts/tailoring.md), and returns the new wording as JSON. To save tokens, it only writes the bullets it changes. In the two most recent jobs, bullets about leading, architecture and mentoring always stay.
 3. **The match check** keeps at least 90% of the skills, puts the ones the job asks for first, adds the job's own word next to a skill that proves it ("Java (JVM)"), and brings back any work that proves a technology the job asks for. It then shows how many of them the resume covers.
 4. **The truth check** puts the original text back wherever the new wording adds a number or technology that the resume doesn't support. Employers, titles, dates and contact details always come from the base resume.
-5. **The PDF generator** turns the JSON into an A4 PDF. The file is named after the person and the company, such as `Ada-Example-Fabrikam.pdf`. If the job ad does not name the company, it is just the person's name.
+5. **The PDF generator** turns the JSON into an A4 PDF. The file is named after the person and the company, such as `Ada-Example-Fabrikam.pdf`. If the job ad does not name the company, it is just the person's name. Links to GitHub are left out.
 
 ## Run it
 
@@ -23,6 +23,7 @@ Open <http://localhost:8100>. Restart after changing `.env`.
 |---|---|---|
 | `ANTHROPIC_API_KEY` | Tailoring, and reading uploaded resume PDFs | <https://platform.claude.com> |
 | `TYPESAFE_API_KEY` | Jev, once there are two or more base resumes | <https://console.typesafe.ai/keys> |
+| `DATABASE_URL` | Optional: the history in Supabase, see [History](#history) | Your Supabase project |
 
 ## ATS score
 
@@ -34,11 +35,43 @@ The score comes from code, so it uses no tokens.
 
 Claude Haiku 5.5 rates from 0 to 100 how well the candidate's past work fits the job: the kind of work, the seniority and the main requirements, in equal parts. It reads the summary and the jobs, not the skills list, because the skills list copies the job's words. It costs about $0.0005 per resume, and the same resume can score a few points higher or lower each time. If it fails, the resume is still made.
 
-## Skills you have but did not list
+## Skills and experience you have but did not list
 
-Keep **Include the skills each job asks for** on for a base resume when you have the skills that your jobs ask for, even if the resume does not list them all. The app then adds them to the skills list in the job's own words, never to a bullet, because it does not know in which job you used them. The page lists what it added. **Not mine** removes a skill, without using Claude, and saves it in `not_my_skills` so that it is never added again.
+Keep **Include the skills and experience each job asks for** on for a base resume when you have the skills that your jobs ask for, even if the resume does not list them all. The app then adds, in the job's own words:
+
+- the skills, to the skills list;
+- 3 to 6 drafted bullets for the job's main requirements, to the two most recent jobs. The app does not know where you did this work, so the bullets hold no numbers, results or team roles. **Read each one and remove what is not true for that company**;
+- every skill that no job names, to the technologies line of the job it fits best.
+
+The page lists each added skill and bullet with a way to remove it, without using Claude. A removed skill also takes away the bullets that name it. It is saved in `not_my_skills` so that it is never added again.
 
 It is on for every base resume until you turn it off under **Base resumes**. In the JSON file it is `adds_job_skills`. Turn it off for someone who has not said that they have those skills.
+
+## Suggested results
+
+Each drafted bullet, and 3 to 5 of your own bullets that state no number, come with a suggested result, such as "cutting release time from 50 minutes to 15 minutes". **The numbers are Claude's estimates, not facts about you.** They stay off the resume until you act:
+
+- **Approve** puts the result on the resume. Do this only when it is what happened.
+- **Edit** lets you correct the numbers or the text first.
+- **Remove**, **Not true** or **Undo** takes it away, also after you approved it.
+
+An approved result is saved in the base resume, so later resumes use it and you approve it once. If a rewrite for a later job would lose one of its numbers, the app keeps the original bullet.
+
+## Headline
+
+The headline names your own title, then the job's title, then the technologies it asks for that you have: "Senior Software Engineer | Senior AI Engineer | Python, REST APIs". A title that says the same as yours is not repeated. A level that you never held, such as "Staff", is left out. With the switch above off, the job's title is used only when your resume supports it.
+
+## History
+
+**History** lists every tailored resume with its role, company, date, base resume, scores, tokens, cost and what token reuse saved. You can search it by role or company and open each resume.
+
+It is kept in one database table, `tailorings`, with one row per resume. The app creates the table and adds the resumes made before it existed. Without `DATABASE_URL` the database is a SQLite file, `data/history.db`. To use [Supabase](https://supabase.com):
+
+1. In your Supabase project, choose **Connect** at the top, then **Session pooler**, and copy the address. The direct address does not work from Render, because it needs IPv6.
+2. Replace `[YOUR-PASSWORD]`, with its brackets, by the database password. Write special characters in it as codes: `%23` for `#`, `%40` for `@`, `%26` for `&`. If you do not have the password, reset it in the same window.
+3. Set the result as `DATABASE_URL` in `.env`, and in the **Environment** page on Render. Restart, then open **History**.
+
+Copies of the app that use the same address share one history. The resumes themselves, base resumes and the dashboard's call log stay in `data/`, so a resume opens only on the copy that made it. Row level security is on, without a policy, so Supabase's public API cannot read the table. If the database cannot be reached, resumes are still made and the history adds them later. Supabase pauses free projects after a week without use.
 
 ## Tokens
 
@@ -66,7 +99,9 @@ Each base resume is one JSON file in `data/base_resumes/`, and that file is what
 | `app/checks.py` | The match check and the truth check |
 | `app/resume.html`, `app/pdf.py` | The resume layout and PDF |
 | `Dockerfile`, `render.yaml` | Hosting on Render |
-| `data/` | Base resumes and results. Personal data, never committed. |
+| `app/store.py` | Saved files |
+| `app/history.py` | The history database |
+| `data/` | Base resumes, results and the history. Personal data, never committed. |
 
 ## Put it on Render
 
@@ -90,3 +125,5 @@ The truth check catches new numbers and technology names. It can't catch every e
 uv run pytest
 uv run ruff check .
 ```
+
+One test needs a Postgres that may be emptied, on `localhost`. Give its address in `TEST_DATABASE_URL`, or the test is skipped.

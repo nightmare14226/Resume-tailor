@@ -2,15 +2,17 @@
 
 import io
 import json
+import os
 import time
 
 import anthropic
 import httpx2
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
-from app import login, main, prices, writer
+from app import history, login, main, prices, store, writer
 from app.config import Settings
 from app.models import Selection, Usage
 from app.store import Store
@@ -96,6 +98,12 @@ GOOD = {
         {"skill": "Agile", "group": "Made up"},
         {"skill": "8 years", "group": "Tools"},
     ],
+    "skill_jobs": [
+        {"job": 2, "skills": ["Kafka", "Agile"]},
+        {"job": 9, "skills": ["x"]},
+    ],
+    "add_bullets": [],
+    "add_results": [],
     "summary": "Software engineer with 8 years of backend work in Java.",
     "bullets": [
         {
@@ -147,7 +155,9 @@ def test_job_description_to_pdf(web, monkeypatch):
     }
     assert result["skills_kept"] == 1
     assert [c["shown_in"] for c in result["coverage"]] == ["experience", "missing"]
-    assert result["resume"]["headline"] == "Senior Java Engineer | Java"
+    assert result["resume"]["headline"] == (
+        "Senior Software Engineer | Senior Java Engineer | Java"
+    )
     assert result["ats"]["title_match"] and not result["ats_before"]["title_match"]
     assert result["ats"]["found"] == ["Java", "payment services"]
     assert result["ats"]["missing"] == ["Kubernetes"]
@@ -253,13 +263,16 @@ def test_skills_are_added_only_on_the_candidates_word(web, monkeypatch, java_bas
     groups = {g["name"]: g["items"] for g in result["resume"]["skills"]}
     assert "Kubernetes" in groups["Tools"]
     assert groups["Engineering practices"] == ["Agile"]
-    assert result["coverage"][1]["shown_in"] == "skills"
-    assert "Kubernetes" not in json.dumps(result["resume"]["jobs"])
+    assert result["coverage"][1]["shown_in"] == "experience"
+    # Every skill is in the technologies of a job: where Claude put it, or the latest one.
+    first, second = [job["tech"] for job in result["resume"]["jobs"]]
+    assert first == "Java, Spring Boot, Kafka, Kubernetes" and second == ""
 
     path = f"/api/results/{result['id']}"
     less = web.post(f"{path}/not-mine", json={"skill": "Kubernetes"}).json()
     assert less["on_your_word"] == ["Agile"]
     assert less["ats"]["total"] < result["ats"]["total"]
+    assert less["resume"]["jobs"][0]["tech"] == "Java, Spring Boot, Kafka"
     page = PdfReader(io.BytesIO(web.get(f"{path}/resume.pdf").content)).pages[0]
     assert "Kubernetes" not in page.extract_text()
     assert web.post(f"{path}/not-mine", json={"skill": "Java"}).status_code == 404
@@ -350,6 +363,159 @@ def test_prices():
     assert prices.cost(usage) is None
 
 
+def test_bullets_the_job_requires_are_drafted_and_can_be_removed(
+    web, monkeypatch, java_base
+):
+    good = [
+        "Deployed the payment services on Amazon-hosted Kubernetes.",
+        "Automated releases of the payment services with Agile delivery.",
+    ]
+    bad = [
+        "Cut costs by 40% on Kubernetes.",  # A number.
+        "Led the Kubernetes platform.",  # A team role.
+        "Ran the payment services on Nomad.",  # Nobody names it.
+        "Held an AWS certification.",
+    ]
+    drafts = [
+        {
+            "job": 1,
+            "text": good[0],
+            "result": "cutting release time from 50 to 15 minutes",
+        },
+        {
+            "job": 7,
+            "text": good[1],
+            "result": "using Nomad for 9 teams",
+        },  # Nobody names it.
+    ]
+    drafts += [{"job": 1, "text": text, "result": ""} for text in bad]
+    seen = []
+    answer = {**GOOD, "add_bullets": drafts}
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(answer, seen=seen))
+    job = {"job_description": JD + " Kubernetes, Agile and AWS."}
+    result = web.post("/api/tailor", json=job).json()
+    first, second = result["added_bullets"]
+    assert [first["text"], second["text"]] == good
+    assert first["result"] == drafts[0]["result"] and second["result"] == ""
+    assert "50 to 15" not in json.dumps(result["resume"])  # Not approved.
+    assert result["resume"]["jobs"][0]["bullets"][-2:] == good
+    assert [c["rejected_text"] for c in result["corrections"]] == bad
+    # The role is rated on the work that the base resume shows.
+    assert "Deployed" not in seen[1]["messages"][0]["content"]
+
+    path = f"/api/results/{result['id']}"
+    less = web.post(f"{path}/not-true", json=result["added_bullets"][1]).json()
+    assert less["resume"]["jobs"][0]["bullets"][-1] == good[0]
+    assert less["on_your_word"] == ["Kubernetes", "Agile"]
+    gone = web.post(f"{path}/not-true", json=result["added_bullets"][1])
+    assert gone.status_code == 404
+    # Without the skill, its bullet goes too, now and next time.
+    less = web.post(f"{path}/not-mine", json={"skill": "Kubernetes"}).json()
+    assert less["added_bullets"] == []
+    assert "Kubernetes" not in json.dumps(less["resume"])
+    again = web.post("/api/tailor", json=job).json()
+    assert [b["text"] for b in again["added_bullets"]] == good[1:]
+
+    java_base.adds_job_skills = False
+    Store(main.settings).save_base(java_base)
+    plain = web.post("/api/tailor", json=job).json()
+    assert plain["added_bullets"] == [] and plain["on_your_word"] == []
+
+
+def test_a_completed_bullet_is_saved_in_the_base_resume(web, monkeypatch):
+    draft = {"job": 1, "text": "Deployed the payment services on Kubernetes."}
+    answer = {
+        **GOOD,
+        "add_bullets": [{**draft, "result": "cutting p95 from 90 ms to 60 ms."}],
+    }
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(answer))
+    job = {"job_description": JD + " Kubernetes."}
+    result = web.post("/api/tailor", json=job).json()
+    path = f"/api/results/{result['id']}"
+    [bullet] = result["added_bullets"]
+    assert bullet["result"] == "cutting p95 from 90 ms to 60 ms"
+
+    def in_base():
+        return Store(main.settings).load_base("java").resume.jobs[0].bullets
+
+    before = in_base()
+    blank = {"bullet": bullet, "text": "Deployed the payment services in ___ days."}
+    assert web.post(f"{path}/complete", json=blank).status_code == 400
+    assert in_base() == before
+
+    mine = "Moved the payment services to Kubernetes,\n cutting releases from 2 h to 9 min."
+    done = web.post(f"{path}/complete", json={"bullet": bullet, "text": mine}).json()
+    mine = " ".join(mine.split())
+    assert done["added_bullets"] == [
+        {
+            "job": 1,
+            "text": mine,
+            "result": "",
+            "saved": True,
+            "own": "",
+            "before": "",
+        }
+    ]
+    assert mine in done["resume"]["jobs"][0]["bullets"]
+    assert draft["text"] not in done["resume"]["jobs"][0]["bullets"]
+    assert in_base() == [*before, mine]
+    page = PdfReader(io.BytesIO(web.get(f"{path}/resume.pdf").content)).pages[0]
+    assert "from 2 h to 9 min" in " ".join(page.extract_text().split())
+
+    again = web.post(f"{path}/not-true", json=done["added_bullets"][0]).json()
+    assert again["added_bullets"] == [] and in_base() == before
+
+
+def test_a_result_for_the_candidates_own_bullet_waits_for_approval(web, monkeypatch):
+    own = "Built payment services in Java and Spring Boot."
+    shown = "Delivered payment services in Java and Spring Boot."  # For this job.
+    estimates = [
+        {"source": 0, "result": "handling 40,000 payments per day"},
+        {"source": 1, "result": "cutting manual work"},  # No number.
+        {"source": 9, "result": "saving 5 hours per week"},  # No such bullet.
+    ]
+    answer = {**GOOD, "add_results": estimates}
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(answer))
+    result = web.post("/api/tailor", json={"job_description": JD}).json()
+    path = f"/api/results/{result['id']}"
+    [bullet] = result["added_bullets"]
+    assert (bullet["text"], bullet["own"]) == (shown, own)
+    assert "40,000" not in json.dumps(result["resume"])
+
+    def bullets(resume):
+        return resume["jobs"][0]["bullets"]
+
+    def in_base():
+        return Store(main.settings).load_base("java").resume.jobs[0].bullets
+
+    text = f"{shown[:-1]}, {bullet['result']}."
+    done = web.post(f"{path}/complete", json={"bullet": bullet, "text": text}).json()
+    assert bullets(done["resume"]) == [text]
+    assert in_base() == [f"{own[:-1]}, handling 40,000 payments per day."]
+    undone = web.post(f"{path}/not-true", json=done["added_bullets"][0]).json()
+    assert bullets(undone["resume"]) == [shown] and in_base() == [own]
+
+    # Turning an estimate down leaves the bullet as it was.
+    result = web.post("/api/tailor", json={"job_description": JD}).json()
+    path = f"/api/results/{result['id']}"
+    less = web.post(f"{path}/not-true", json=result["added_bullets"][0]).json()
+    assert less["added_bullets"] == [] and bullets(less["resume"]) == [shown]
+    assert in_base() == [own]
+
+
+def test_github_links_are_left_out(web, monkeypatch, java_base):
+    java_base.resume.links = [
+        "https://linkedin.com/in/ada",
+        "https://github.com/ada",
+        "https://www.GitHub.com/ada",
+        "https://ada.github.io",
+    ]
+    Store(main.settings).save_base(java_base)
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(GOOD))
+    result = web.post("/api/tailor", json={"job_description": JD}).json()
+    assert result["resume"]["links"] == java_base.resume.links[:1]
+
+
 PASSWORD = "correct horse é"
 
 
@@ -407,6 +573,118 @@ def test_guessing_the_password_is_stopped(locked):
     assert locked.post("/login", data={"password": PASSWORD}).status_code == 429
 
 
+def _forget_the_history(settings):
+    if not settings.database_url:
+        settings.data_dir.joinpath("history.db").unlink(missing_ok=True)
+        return
+    with psycopg.connect(settings.database_url) as database:
+        assert database.info.host == "localhost"  # Never the real one.
+        database.execute("DROP TABLE IF EXISTS tailorings")
+    history._idle.clear()
+    store._compared.clear()
+
+
+@pytest.mark.parametrize("database", ["file", "postgres"])
+def test_history_is_kept_in_the_database(web, monkeypatch, database):
+    if database == "postgres":
+        address = os.environ.get("TEST_DATABASE_URL")
+        if not address:
+            pytest.skip("TEST_DATABASE_URL is not set.")
+        main.settings.database_url = address
+        _forget_the_history(main.settings)
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(GOOD))
+    job = {"job_description": JD + " Kubernetes."}
+    first = web.post("/api/tailor", json=job).json()
+    # Made before there was a database.
+    _forget_the_history(main.settings)
+    other = {**GOOD, "job_title": "Java Developer", "company": ""}
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(other))
+    second = web.post("/api/tailor", json={"job_description": JD}).json()
+
+    found = web.get("/api/history").json()
+    assert [e["id"] for e in found["entries"]] == [second["id"], first["id"]]
+    assert found["count"] == 2 and found["tokens"] == 8
+    row = found["entries"][1]
+    assert (row["role"], row["company"]) == ("Senior Java Engineer", first["company"])
+    assert row["created"] == first["created"] and row["base_resume_id"] == "java"
+    assert (row["ats"], row["role_match"]) == (first["ats"]["total"], 83)
+    assert row["cost"] == pytest.approx(
+        first["usage"]["cost"] + first["scoring"]["cost"]
+    )
+    assert [
+        e["id"] for e in web.get("/api/history?search=DEVELOPER").json()["entries"]
+    ] == [second["id"]]
+    page = web.get("/api/history?limit=1&offset=1").json()
+    assert page["count"] == 2 and page["entries"] == [row]
+    assert web.get("/api/history?search=%25").json()["count"] == 0
+
+    # A change to the resume updates its row.
+    skill = {"skill": first["on_your_word"][0]}
+    less = web.post(f"/api/results/{first['id']}/not-mine", json=skill).json()
+    again = web.get("/api/history").json()
+    assert again["count"] == 2 and again["entries"][1]["ats"] == less["ats"]["total"]
+
+    if (
+        database == "postgres"
+    ):  # One connection stays open, and is replaced if it breaks.
+        [(_, _, kept)] = history._idle
+        web.get("/api/history")
+        assert history._idle[0][2] is kept
+        with psycopg.connect(address, autocommit=True) as other_connection:
+            other_connection.execute(
+                "SELECT pg_terminate_backend(%s)", [kept.info.backend_pid]
+            )
+        monkeypatch.setattr(history, "TRUSTED_FOR", 0)
+        assert web.get("/api/history").json() == again
+
+
+def test_the_history_shows_resumes_of_another_copy(web, monkeypatch):
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(GOOD))
+    made = web.post("/api/tailor", json={"job_description": JD}).json()
+    folder = main.settings.data_dir / "results"
+    assert web.get("/api/history").json()["entries"][0]["is_here"]
+    folder.rename(folder.with_name("elsewhere"))
+    [entry] = web.get("/api/history").json()["entries"]
+    assert entry["id"] == made["id"] and not entry["is_here"]
+
+
+@pytest.mark.parametrize(
+    ("address", "advice"),
+    [
+        ("postgresql://postgres.x:[YOUR-PASSWORD]@localhost:1/postgres", "brackets"),
+        ("postgresql://postgres.x:s3cr%zzet@localhost:1/postgres", "Session pooler"),
+        ("s3cret", "Session pooler"),
+        ("postgresql://postgres.x:s3cret@localhost:1/postgres", "not paused"),
+        (
+            "postgresql://postgres:s3cret@db.x.supabase.co/postgres?hostaddr=127.0.0.1&port=1",
+            "direct address",
+        ),
+    ],
+)
+def test_a_wrong_database_address_is_explained_and_never_shown(
+    web, monkeypatch, capsys, address, advice
+):
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(GOOD))
+    main.settings.database_url = address
+    answer = web.get("/api/history")
+    assert answer.status_code == 503 and advice in answer.json()["detail"]
+    made = web.post("/api/tailor", json={"job_description": JD})
+    assert made.status_code == 200
+    assert "s3cr" not in answer.text + "".join(capsys.readouterr())
+
+
+def test_a_resume_is_delivered_when_the_history_cannot_be_written(web, monkeypatch):
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(GOOD))
+    broken = main.settings.data_dir / "history.db"
+    broken.write_text(
+        "This is not a database, and it is long enough to be read as one." * 9
+    )
+    made = web.post("/api/tailor", json={"job_description": JD})
+    assert made.status_code == 200
+    broken.unlink()
+    assert web.get("/api/history").json()["entries"][0]["id"] == made.json()["id"]
+
+
 def test_recent_results_skip_those_from_an_older_version(web, monkeypatch):
     monkeypatch.setattr(writer, "make_client", lambda s: claude(GOOD))
     made = web.post("/api/tailor", json={"job_description": JD}).json()
@@ -414,9 +692,9 @@ def test_recent_results_skip_those_from_an_older_version(web, monkeypatch):
     old.mkdir()
     (old / "job.txt").write_text("Old job")
     (old / "result.json").write_text('{"id": "1"}')
-    [recent] = web.get("/api/results").json()
-    assert (recent["id"], recent["title"]) == (made["id"], "Senior Java Engineer")
-    assert recent["score"] == made["ats"]["total"]
+    [recent] = web.get("/api/history").json()["entries"]
+    assert (recent["id"], recent["role"]) == (made["id"], "Senior Java Engineer")
+    assert recent["ats"] == made["ats"]["total"]
     assert web.get(f"/api/results/{made['id']}").json() == made
     assert web.get(f"/api/results/{old.name}").status_code == 410
 
@@ -519,6 +797,6 @@ def test_company_is_read_from_the_job_ad(web, monkeypatch):
     job = {"job_description": f"Fabrikam is hiring. {JD}"}
     answer = web.post("/api/tailor", json=job).json()
     assert answer["file_name"] == "Ada-Example-Fabrikam.pdf"
-    assert web.get("/api/results").json()[0]["company"] == "Fabrikam"
+    assert web.get("/api/history").json()["entries"][0]["company"] == "Fabrikam"
     pdf = web.get(f"/api/results/{answer['id']}/resume.pdf")
     assert "Ada-Example-Fabrikam.pdf" in pdf.headers["content-disposition"]

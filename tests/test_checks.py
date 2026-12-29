@@ -19,6 +19,9 @@ def content(bullets, summary="", needs=(), drop=(), keywords=()):
         required_tech=[TechNeed(asked=term or "Kotlin", resume=term) for term in needs],
         drop_skills=list(drop),
         add_skills=[],
+        skill_jobs=[],
+        add_bullets=[],
+        add_results=[],
         summary=summary,
         bullets=[TailoredBullet(source=s, text=t) for s, t in bullets],
         gaps=[],
@@ -50,6 +53,15 @@ def test_invented_claim_goes_back_to_the_original(python_base, text):
     resume, corrections, _ = build_resume(python_base.resume, content([(1, text)]), JD)
     assert resume.jobs[0].bullets == ["Built RAG pipelines in Python."]
     assert len(corrections) == 1
+
+
+def test_a_rewrite_cannot_lose_a_result(python_base):
+    base = python_base.resume.model_copy(deep=True)
+    base.jobs[0].bullets[1] = "Built RAG pipelines in Python, serving 12 teams."
+    vague = content([(1, "Delivered RAG pipelines in Python for teams.")])
+    resume, corrections, _ = build_resume(base, vague, JD)
+    assert resume.jobs[0].bullets == base.jobs[0].bullets[1:2]
+    assert corrections[0].reason == "leaves out a result: 12"
 
 
 def test_java_is_not_accepted_as_javascript(python_base):

@@ -12,6 +12,7 @@
     <nav aria-label="Main">
       <a href="#tailor">Tailor</a>
       <a href="#resumes">Base resumes</a>
+      <a href="#history">History</a>
       <a href="#dashboard">Dashboard</a>
     </nav>
     <button id="signOut" class="link" type="button" hidden>Sign out</button>
@@ -76,13 +77,31 @@
           <input id="description" name="description" required maxlength="400" placeholder="Backend jobs using Java and Spring Boot">
         </div>
         <div class="forPdf">
-          <label class="check"><input name="adds_job_skills" type="checkbox" value="true" checked aria-describedby="skillsHelp">Include the skills each job asks for</label>
-          <p id="skillsHelp" class="soft small">For skills you have but did not list. They go in the skills list, and you can remove any of them from a result.</p>
+          <label class="check"><input name="adds_job_skills" type="checkbox" value="true" checked aria-describedby="skillsHelp">Include the skills and experience each job asks for</label>
+          <p id="skillsHelp" class="soft small">For experience you have but did not list. The app adds these skills and drafts bullets for them. Check them on each result and remove any that is not true. Results with numbers are added only when you approve them.</p>
         </div>
         <button class="button">Add resume</button>
         <div id="addStatus" role="status"></div>
       </form>
     </div>
+  </section>
+
+  <section id="history" hidden>
+    <div class="head">
+      <div>
+        <h1 tabindex="-1">History</h1>
+        <p id="historySums" class="soft" role="status"></p>
+      </div>
+      <div class="find">
+        <label for="historySearch">Find a role or company</label>
+        <input id="historySearch" type="search" maxlength="100">
+      </div>
+    </div>
+    <div class="card">
+      <div id="historyRows" class="scroll"></div>
+      <button id="historyMore" class="button second" type="button" hidden>Show more</button>
+    </div>
+    <p class="soft small below">“Saved” is what reusing tokens saved, less what storing them for reuse cost. It is below zero when no other resume followed within 5 minutes.</p>
   </section>
 
   <section id="dashboard" hidden>

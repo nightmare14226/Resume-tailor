@@ -92,5 +92,6 @@ def settings(tmp_path) -> Settings:
         _env_file=None,
         anthropic_api_key="test",
         typesafe_api_key="test",
+        database_url="",
         data_dir=tmp_path,
     )

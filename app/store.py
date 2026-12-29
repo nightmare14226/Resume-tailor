@@ -1,4 +1,5 @@
-"""Files on disk: data/base_resumes/<id>.json and data/results/<id>/ and usage.jsonl."""
+"""What the app keeps in its data folder: base_resumes/<id>.json, results/<id>/ and usage.jsonl.
+The list of tailored resumes is in the history database."""
 
 import re
 import time
@@ -8,15 +9,20 @@ from pydantic import ValidationError
 
 from app import prices
 from app.config import ServiceError, Settings
+from app.history import HistoryDatabase
 from app.models import (
     BaseResume,
     Dashboard,
+    History,
+    HistoryEntry,
     Result,
-    ResultSummary,
     ScoreEntry,
     Usage,
     UsageEntry,
 )
+
+_compared: set[Path] = set()
+"""Folders whose resumes are all in the history database."""
 
 
 def slug(label: str) -> str:
@@ -28,6 +34,7 @@ class Store:
         self.bases = settings.data_dir / "base_resumes"
         self.results = settings.data_dir / "results"
         self.usage_log = settings.data_dir / "usage.jsonl"
+        self.database = HistoryDatabase(settings)
         self.bases.mkdir(parents=True, exist_ok=True)
         self.results.mkdir(parents=True, exist_ok=True)
 
@@ -72,32 +79,58 @@ class Store:
             result.model_dump_json(indent=1), encoding="utf-8"
         )
         (folder / "resume.pdf").write_bytes(pdf)
+        try:
+            self.database.save([self._history_entry(result)])
+        except ServiceError as error:
+            _compared.discard(self.results)
+            # The resume itself is saved. The history adds it when it is next opened.
+            print(f"The history was not updated: {error}", flush=True)
 
-    def list_results(self, limit: int = 30) -> list[ResultSummary]:
-        """The newest first."""
-        jobs = sorted(
-            self.results.glob("*/job.txt"),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
+    def _history_entry(self, result: Result) -> HistoryEntry:
+        role = result.job_title
+        if not role:
+            job = self.result_file(result.id, "job.txt").read_text(encoding="utf-8")
+            role = job.strip().split("\n")[0][:80]
+        calls = [call for call in (result.usage, result.scoring) if call]
+        costs = [call.cost for call in calls if call.cost is not None]
+        savings = [s for call in calls if (s := prices.saved(call)) is not None]
+        return HistoryEntry(
+            id=result.id,
+            created=result.created,
+            role=role,
+            company=result.company,
+            base_resume_id=result.selection.base_resume_id,
+            ats=result.ats.total,
+            keyword_match=result.ats.keyword_match,
+            role_match=result.role.total if result.role else None,
+            tokens=sum(call.input_tokens + call.output_tokens for call in calls),
+            cached_tokens=sum(call.cached_tokens for call in calls),
+            cost=sum(costs) if costs else None,
+            saved=sum(savings) if savings else None,
+            estimated=result.usage.estimated,
         )
-        found = []
-        for job in jobs[:limit]:
-            try:
-                result = self.load_result(job.parent.name)
-            except ServiceError:
-                continue
-            first_line = job.read_text(encoding="utf-8").strip().split("\n")[0]
-            found.append(
-                ResultSummary(
-                    id=result.id,
-                    title=result.job_title or first_line[:80],
-                    company=result.company,
-                    base_resume_id=result.selection.base_resume_id,
-                    score=result.ats.total,
-                    created=result.created,
-                )
-            )
+
+    def history(self, search: str = "", limit: int = 50, offset: int = 0) -> History:
+        # A file is quick to compare each time. A database far away is compared once.
+        if not self.database.url or self.results not in _compared:
+            self._add_missing()
+            _compared.add(self.results)
+        found = self.database.find(search, limit, offset)
+        for entry in found.entries:
+            entry.is_here = (self.results / entry.id / "resume.pdf").is_file()
         return found
+
+    def _add_missing(self) -> None:
+        """Add the resumes made before there was a database, or while it could not be reached."""
+        made = {path.parent.name for path in self.results.glob("*/result.json")}
+        entries = []
+        for result_id in made - self.database.ids():
+            try:
+                entries.append(self._history_entry(self.load_result(result_id)))
+            except ServiceError:
+                continue  # Made by an older version of the app.
+        if entries:
+            self.database.save(entries)
 
     def log_usage(self, usage: Usage, purpose: str) -> None:
         entry = UsageEntry(time=time.time(), purpose=purpose, **usage.model_dump())

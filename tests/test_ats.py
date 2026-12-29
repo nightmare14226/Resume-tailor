@@ -69,16 +69,43 @@ def test_spring_boot_and_coding_agents_prove_the_jobs_wider_words(python_base):
     ]
 
 
+OWN = "Senior Software Engineer"
+
+
+def test_a_long_headline_stays_on_one_line(python_base):
+    names = ["Python", "FastAPI", "PostgreSQL", "Java"]
+    needs = [TechNeed(asked=name, resume=name) for name in names]
+    made = ats.make_headline(
+        python_base.resume, "Senior Machine Learning Engineer", needs, any_role=True
+    )
+    assert (
+        made
+        == f"{OWN} | Senior Machine Learning Engineer | Python, FastAPI, PostgreSQL"
+    )
+
+
 @pytest.mark.parametrize(
     ("title", "headline"),
     [
-        ("Senior Backend Engineer", "Senior Backend Engineer | Python"),
+        ("Senior Backend Engineer", f"{OWN} | Senior Backend Engineer | Python"),
+        (
+            "Senior Software Engineer, Backend Engineer",
+            "Senior Software Engineer, Backend Engineer | Python",
+        ),
+        ("Software Engineer", f"{OWN} | Python"),
+        ("Principal Backend Engineer", f"{OWN} | Backend Engineer | Python"),
         ("Staff Software Engineer", "Senior Software Engineer | Python"),
-        ("Sr Backend Engineer - Payments (Remote)", "Senior Backend Engineer | Python"),
-        ("Senior Backend Engineer, Payments", "Senior Backend Engineer | Python"),
+        (
+            "Sr Backend Engineer - Payments (Remote)",
+            f"{OWN} | Senior Backend Engineer | Python",
+        ),
+        (
+            "Senior Backend Engineer, Payments",
+            f"{OWN} | Senior Backend Engineer | Python",
+        ),
         (
             "Senior Backend Engineer, Software Engineer",
-            "Senior Backend Engineer, Software Engineer | Python",
+            f"{OWN} | Senior Backend Engineer, Software Engineer | Python",
         ),
         ("Senior Nurse", "Senior Software Engineer | Python"),
         ("", "Senior Software Engineer | Python"),
@@ -92,6 +119,21 @@ def test_headline_never_claims_a_title_the_history_does_not_support(
         TechNeed(asked="Rust", resume=""),
     ]
     assert ats.make_headline(python_base.resume, title, needs) == headline
+
+
+@pytest.mark.parametrize(
+    ("title", "headline"),
+    [
+        ("Blockchain Developer", f"{OWN} | Blockchain Developer | Python"),
+        ("Staff Blockchain Developer", f"{OWN} | Blockchain Developer | Python"),
+        ("Engineering Manager", f"{OWN} | Python"),
+        ("Senior Nurse", f"{OWN} | Python"),
+    ],
+)
+def test_headline_names_the_role_on_the_candidates_word(python_base, title, headline):
+    needs = [TechNeed(asked="Python", resume="Python")]
+    made = ats.make_headline(python_base.resume, title, needs, any_role=True)
+    assert made == headline
 
 
 def test_table_words_and_other_word_forms_count_as_proof():

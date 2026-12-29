@@ -134,8 +134,8 @@ def resume_as_text(resume: Resume) -> str:
         lines += ["", "Skills"]
     lines += [f"{group.name}: {', '.join(group.items)}" for group in resume.skills]
     number = 0
-    for job in resume.jobs:
-        lines += ["", f"Job: {job.title}, {job.company}, {job.years}"]
+    for position, job in enumerate(resume.jobs, 1):
+        lines += ["", f"Job {position}: {job.title}, {job.company}, {job.years}"]
         lines += job.context
         for text in job.bullets:
             lines.append(f"[{number}] {text}")
@@ -181,7 +181,8 @@ async def rate_role(
 ) -> tuple[RoleMatch, Usage]:
     """How well the work fits the job. The headline and skills list are not sent.
 
-    They copy the job's own words, which the keyword score already counts.
+    They copy the job's own words, which the keyword score already counts. For the same reason,
+    pass the resume as it is before anything is added on the candidate's word.
     """
     work = resume_as_text(resume.model_copy(update={"headline": "", "skills": []}))
     content = (

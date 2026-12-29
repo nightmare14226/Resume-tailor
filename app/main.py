@@ -3,10 +3,12 @@
 import asyncio
 import time
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated
 
 import uvicorn
-from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi import FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import (
     FileResponse,
@@ -22,10 +24,11 @@ from pydantic import BaseModel, Field, ValidationError
 from app import ats, checks, login, pdf, selector, writer
 from app.config import ROOT, ServiceError, Settings
 from app.models import (
+    AddedBullet,
     BaseResume,
     Dashboard,
+    History,
     Result,
-    ResultSummary,
     Resume,
     RoleMatch,
     Selection,
@@ -36,7 +39,25 @@ from app.store import Store
 MAX_UPLOAD = 5 * 1024 * 1024
 
 settings = Settings()
-app = FastAPI(title="Resume Tailor")
+
+
+def _open_history() -> None:
+    try:
+        Store(settings).history(limit=1)
+        print("The history database is connected.", flush=True)
+    except ServiceError as error:
+        print(f"History: {error}", flush=True)
+
+
+@asynccontextmanager
+async def _start(app: FastAPI) -> AsyncIterator[None]:
+    """Connect to a database far away in the background, so that the first page does not wait."""
+    if settings.database_url:
+        app.state.opening = asyncio.create_task(asyncio.to_thread(_open_history))
+    yield
+
+
+app = FastAPI(title="Resume Tailor", lifespan=_start)
 if not settings.is_online:
     # Without a password, only this computer may use the app.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
@@ -259,28 +280,30 @@ async def tailor(request: TailorRequest) -> Result:
     )
     content = checks.clean(content, base.resume, request.job_description)
     resume, corrections, _ = checks.build_resume(
-        base.resume, content, request.job_description
+        base.resume, content, request.job_description, base.adds_job_skills
     )
     skills_kept = _count_skills(resume) / max(_count_skills(base.resume), 1)
-    added, coverage = checks.add_on_your_word(
+    proven = resume.model_copy(deep=True)
+    added, added_bullets, rejected, coverage = checks.add_on_your_word(
         resume, content, base, request.job_description
     )
     wanted = (content.job_title, content.required_tech, content.keywords)
     (document, pages), (role, scoring) = await asyncio.gather(
         pdf.make_pdf(resume, settings),
-        _rate_role(resume, request.job_description, client),
+        _rate_role(proven, request.job_description, client),
     )
     result = Result(
         id=uuid.uuid4().hex,
         selection=selection,
         resume=resume,
         gaps=content.gaps,
-        corrections=corrections,
+        corrections=corrections + rejected,
         coverage=coverage,
         ats_before=ats.score(base.resume, *wanted),
         ats=ats.score(resume, *wanted),
         skills_kept=skills_kept,
         on_your_word=added,
+        added_bullets=added_bullets,
         job_title=content.job_title,
         company=content.company,
         required_tech=content.required_tech,
@@ -291,7 +314,9 @@ async def tailor(request: TailorRequest) -> Result:
         created=time.time(),
         pages=pages,
     )
-    store.save_result(result, document, request.job_description)
+    await asyncio.to_thread(
+        store.save_result, result, document, request.job_description
+    )
     return result
 
 
@@ -300,9 +325,14 @@ async def dashboard() -> Dashboard:
     return Store(settings).dashboard()
 
 
-@app.get("/api/results")
-async def list_results() -> list[ResultSummary]:
-    return Store(settings).list_results()
+@app.get("/api/history")
+def history(
+    search: Annotated[str, Query(max_length=100)] = "",
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> History:
+    """The resumes made so far, for one role or company when there is a search."""
+    return Store(settings).history(search.strip(), limit, offset)
 
 
 @app.get("/api/results/{result_id}")
@@ -321,13 +351,62 @@ async def not_mine(result_id: str, request: NotMine) -> Result:
     result = store.load_result(result_id)
     if request.skill not in result.on_your_word:
         raise ServiceError("That skill was not added to this resume.", 404)
+    before = list(result.added_bullets)
     checks.take_back(result, request.skill)
     document, result.pages = await pdf.make_pdf(result.resume, settings)
-    store.update_result(result, document)
-    for base in store.list_bases():
-        if base.id == result.selection.base_resume_id:
-            base.not_my_skills.append(request.skill)
-            store.save_base(base)
+    await asyncio.to_thread(store.update_result, result, document)
+    if base := _base_of(result, store):
+        base.not_my_skills.append(request.skill)
+        for bullet in before:
+            if bullet.saved and bullet not in result.added_bullets:
+                checks.update_base(base, result, bullet, None)
+        store.save_base(base)
+    return result
+
+
+def _base_of(result: Result, store: Store) -> BaseResume | None:
+    """The base resume of a result, unless it was deleted since."""
+    wanted = result.selection.base_resume_id
+    return next((base for base in store.list_bases() if base.id == wanted), None)
+
+
+@app.post("/api/results/{result_id}/not-true")
+async def not_true(result_id: str, request: AddedBullet) -> Result:
+    """Take back a drafted bullet, or the suggested result of the candidate's own bullet."""
+    store = Store(settings)
+    result = store.load_result(result_id)
+    if request not in result.added_bullets:
+        raise ServiceError("That bullet was not added to this resume.", 404)
+    checks.take_back_bullet(result, request)
+    document, result.pages = await pdf.make_pdf(result.resume, settings)
+    await asyncio.to_thread(store.update_result, result, document)
+    if request.saved and (base := _base_of(result, store)):
+        checks.update_base(base, result, request, None)
+        store.save_base(base)
+    return result
+
+
+class CompletedBullet(BaseModel):
+    bullet: AddedBullet
+    text: str = Field(min_length=20, max_length=500)
+
+
+@app.post("/api/results/{result_id}/complete")
+async def complete(result_id: str, request: CompletedBullet) -> Result:
+    """Save a bullet with the result that the candidate approved, here and in the base resume."""
+    store = Store(settings)
+    result = store.load_result(result_id)
+    if request.bullet not in result.added_bullets:
+        raise ServiceError("That bullet was not added to this resume.", 404)
+    text = " ".join(request.text.split())
+    if "__" in text:
+        raise ServiceError("Fill in every blank, or delete that part.", 400)
+    done = checks.complete_bullet(result, request.bullet, text)
+    document, result.pages = await pdf.make_pdf(result.resume, settings)
+    await asyncio.to_thread(store.update_result, result, document)
+    if base := _base_of(result, store):
+        checks.update_base(base, result, request.bullet, done)
+        store.save_base(base)
     return result
 
 

@@ -239,15 +239,45 @@ def title_is_supported(title: str, resume: Resume) -> bool:
     )
 
 
-def usable_title(title: str, resume: Resume) -> str:
-    """The job's title, or its first part, if the resume supports it. Otherwise empty."""
+MAX_HEADLINE = 90
+"""Characters that fit on one line of the PDF."""
+_ROLE = re.compile(
+    r"\b(?:engineer|developer|architect|scientist|programmer)$", re.IGNORECASE
+)
+
+
+def usable_title(title: str, resume: Resume, any_role: bool = False) -> str:
+    """The job's title, or its first part, if the resume supports it. Otherwise empty.
+
+    With any_role, the candidate says they have done the work that their jobs ask for, so an
+    engineering role counts too. A level they never held, such as "Staff", is still left out.
+    """
     full, core = _title_parts(title)
-    return next((t for t in (full, core) if title_is_supported(t, resume)), "")
+    if found := next((t for t in (full, core) if title_is_supported(t, resume)), ""):
+        return found
+    held = " ".join([resume.headline.split("|")[0], *(j.title for j in resume.jobs)])
+    role = " ".join(
+        word
+        for word in core.split()
+        if word.lower().strip(".") not in _LEVELS or mentions(held, word)
+    )
+    if _ROLE.search(role) and (any_role or title_is_supported(role, resume)):
+        return role
+    return ""
 
 
-def make_headline(resume: Resume, title: str, needs: list[TechNeed]) -> str:
-    """The job's title, then the skills it asks for that the resume has, most important first."""
-    title = usable_title(title, resume) or resume.headline.split("|")[0].strip()
+def make_headline(
+    resume: Resume, title: str, needs: list[TechNeed], any_role: bool = False
+) -> str:
+    """The candidate's own title, the job's title, then the skills it asks for that the resume
+    has, most important first: "Senior Software Engineer | Backend Engineer | Python, AWS"."""
+    own = resume.headline.split("|")[0].strip()
+    role = usable_title(title, resume, any_role)
+    if mentions(own, role):
+        role = ""
+    elif mentions(role, own):
+        own = ""
+    title = " | ".join(filter(None, [own, role]))
     skills = {
         item.split(" (")[0].casefold(): item.split(" (")[0]
         for group in resume.skills
@@ -259,6 +289,8 @@ def make_headline(resume: Resume, title: str, needs: list[TechNeed]) -> str:
         if (key := need.resume.strip().casefold()) in skills
     ]
     top = list(dict.fromkeys(top))[:5]
+    while len(top) > 1 and len(f"{title} | {', '.join(top)}") > MAX_HEADLINE:
+        top.pop()
     return f"{title} | {', '.join(top)}" if top else resume.headline
 
 

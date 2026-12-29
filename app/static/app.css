@@ -110,6 +110,17 @@ p + .points { margin-top: 10px; }
 summary { font-weight: 600; cursor: pointer; }
 details > * + * { margin-top: 12px; }
 
+.drafts { margin-top: 12px; padding: 0; list-style: none; }
+.drafts li + li { margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.drafts li div { display: flex; justify-content: space-between; align-items: center; }
+
+.complete { display: grid; gap: 10px; margin: 4px 0 8px; }
+.complete label { font-size: .9375rem; }
+.complete textarea { margin-top: 6px; font-weight: 400; line-height: 1.5; resize: vertical; }
+.complete .button { justify-self: start; }
+.suggested { margin: 8px 0 2px; padding: 8px 12px; border: 1px dashed light-dark(#8b989f, #5b6a71); border-radius: 7px; }
+.suggested span { display: block; color: var(--soft); }
+
 /* Numbers */
 .facts + p, .total + table, table + p { margin-top: 12px; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
@@ -118,6 +129,13 @@ th:first-child { padding-left: 0; text-align: left; }
 thead th { border-top: 0; color: var(--soft); font-size: .875rem; }
 tbody th span { display: block; }
 .hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* History */
+.find { width: min(320px, 100%); }
+.below { margin-top: 16px; }
+#historyMore { margin-top: 16px; }
+.history tbody th { min-width: 220px; white-space: normal; }
+.history a { font-weight: 600; }
 
 /* Dashboard */
 .tiles, .charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
@@ -184,5 +202,14 @@ dialog p { margin: 8px 0 20px; }
   .head .actions { width: 100%; flex-direction: column-reverse; }
   .result iframe { display: none; } /* Phone browsers cannot show a PDF inside a page. */
   #jd { min-height: 260px; }
+  .history thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .history, .history tbody, .history tr, .history th { display: block; }
+  .history tr { padding: 14px 0; border-top: 1px solid var(--line); }
+  .history tr:first-child { padding-top: 0; border-top: 0; }
+  .history tbody th { padding: 0 0 6px; border: 0; }
+  .history td { display: flex; justify-content: space-between; padding: 2px 0; border: 0; }
+  .history td::before { content: attr(data-name); color: var(--soft); }
+  .top nav { gap: 0; }
+  .top nav a { padding-inline: 8px; font-size: .9375rem; white-space: nowrap; }
 }
 @media (prefers-reduced-motion: reduce) { .busy::after { width: 100%; animation: none; opacity: .5; } }

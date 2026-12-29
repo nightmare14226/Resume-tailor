@@ -21,6 +21,15 @@ PRICES = {
 }
 
 
+def saved(usage: Usage) -> float | None:
+    """Dollars saved by reusing tokens, less what it cost to store them."""
+    if usage.estimated:  # How many tokens were stored is a guess.
+        return None
+    fresh = usage.model_copy(update={"cached_tokens": 0, "written_tokens": 0})
+    full, paid = cost(fresh), cost(usage)
+    return None if full is None or paid is None else full - paid
+
+
 def cost(usage: Usage) -> float | None:
     """Dollars, or None for a model that is not in the table."""
     for name, (fresh, written, cached, output) in PRICES.items():

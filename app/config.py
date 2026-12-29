@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     port: int = 8100
     app_password: str = ""
     """Asked for on every page when set. Required once the app answers other computers."""
+    database_url: str = ""
+    """Postgres for the history, such as Supabase. Without it, the history is a file."""
     data_dir: Path = ROOT / "data"
     prompt_file: Path = ROOT / "prompts" / "tailoring.md"
 

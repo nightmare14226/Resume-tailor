@@ -39,7 +39,7 @@ async function loadBases() {
 
 function jobSkillsSwitch(base) {
   const box = el("input", { type: "checkbox", checked: base.adds_job_skills });
-  box.setAttribute("aria-label", `Include the skills each job asks for: ${base.label}`);
+  box.setAttribute("aria-label", `Include the skills and experience each job asks for: ${base.label}`);
   box.onchange = async () => {
     box.disabled = true;
     try {
@@ -48,7 +48,7 @@ function jobSkillsSwitch(base) {
     } catch (error) { box.checked = base.adds_job_skills; report("addStatus", error.message); }
     finally { box.disabled = false; }
   };
-  return el("label", { className: "check" }, box, "Include the skills each job asks for");
+  return el("label", { className: "check" }, box, "Include the skills and experience each job asks for");
 }
 
 function deleteBase(base) {
@@ -107,14 +107,52 @@ onSubmit($("addForm"), "addStatus", () => isJson() ? "Adding the resume." : "Rea
 /* Recent */
 
 async function loadRecent() {
-  const recent = await api("/api/results");
+  let recent;
+  try { recent = (await api("/api/history?limit=20")).entries.filter(item => item.is_here).slice(0, 8); }
+  catch (error) { $("noRecent").textContent = error.message; $("noRecent").hidden = false; return; }
   $("noRecent").hidden = recent.length > 0;
   const day = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
-  $("recent").replaceChildren(...recent.slice(0, 8).map(item => el("li", {}, el("a", { href: `#result/${item.id}` },
-    el("strong", {}, item.title),
-    el("span", { className: "score" }, String(item.score)),
+  $("recent").replaceChildren(...recent.map(item => el("li", {}, el("a", { href: `#result/${item.id}` },
+    el("strong", {}, item.role),
+    el("span", { className: "score" }, String(item.ats)),
     el("span", { className: "soft small" }, [item.company, baseName(item.base_resume_id), day.format(item.created * 1000)].filter(Boolean).join(", "))))));
 }
+
+/* History */
+
+let shownHistory = [], historySearch = 0;
+
+function historyRow(item) {
+  const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(item.created * 1000);
+  const cells = [["Date", day], ["Base resume", baseName(item.base_resume_id)], ["ATS", item.ats], ["Keywords", `${item.keyword_match}%`],
+    ["Role match", item.role_match === null ? "–" : `${item.role_match}%`], ["Tokens", item.tokens.toLocaleString()],
+    ["Cost", item.cost === null ? "Not known" : `${item.estimated ? "About " : ""}${money(item.cost)}`], ["Saved", item.saved === null ? "–" : signedMoney(item.saved)]];
+  return el("tr", {},
+    el("th", { scope: "row" }, item.is_here ? el("a", { href: `#result/${item.id}` }, item.role) : el("strong", {}, item.role),
+      el("span", { className: "soft small" }, `${item.company || "Company not named"}${item.is_here ? "" : ". Made on another copy of this app"}`)),
+    ...cells.map(([name, value]) => { const cell = el("td", {}, String(value)); cell.dataset.name = name; return cell; }));
+}
+const signedMoney = dollars => dollars < 0 ? `−${money(-dollars)}` : money(dollars);
+
+async function showHistory(more = false) {
+  const current = ++historySearch, search = $("historySearch").value.trim();
+  if (!shownHistory.length) $("historySums").textContent = "Opening the history.";
+  try {
+    const found = await api(`/api/history?${new URLSearchParams({ search, offset: more ? shownHistory.length : 0 })}`);
+    if (current !== historySearch) return; // A newer search has started.
+    shownHistory = more ? [...shownHistory, ...found.entries] : found.entries;
+    const head = ["Role and company", "Date", "Base resume", "ATS", "Keywords", "Role match", "Tokens", "Cost", "Saved"];
+    $("historySums").textContent = found.count
+      ? `${found.count.toLocaleString()} ${found.count === 1 ? "resume" : "resumes"}. ${found.tokens.toLocaleString()} tokens, of which ${found.cached_tokens.toLocaleString()} were reused. Cost ${money(found.cost)}, saved ${signedMoney(found.saved)}.`
+      : search ? "No role or company matches this search." : "Your tailored resumes will be listed here.";
+    $("historyRows").replaceChildren(shownHistory.length ? el("table", { className: "history" },
+      el("thead", {}, el("tr", {}, ...head.map(name => el("th", { scope: "col" }, name)))), el("tbody", {}, ...shownHistory.map(historyRow))) : "");
+    $("historyMore").hidden = shownHistory.length >= found.count;
+  } catch (error) { $("historySums").textContent = ""; report("historyRows", error.message); }
+}
+let typing;
+$("historySearch").oninput = () => { clearTimeout(typing); typing = setTimeout(showHistory, 250); };
+$("historyMore").onclick = () => showHistory(true);
 
 /* Result */
 
@@ -146,7 +184,73 @@ function addedSkills(result) {
     return el("li", {}, skill, remove);
   }));
   return part(`Added on your word (${result.on_your_word.length})`,
-    el("p", { className: "soft" }, "The job asks for these, but your base resume does not list them. Remove any you could not explain in an interview. The app will not add it again."), chips, problem);
+    el("p", { className: "soft" }, "The job asks for these, but your base resume does not list them. Remove any you could not explain in an interview. That also removes the bullets that name it, and the app will not add it again."), chips, problem);
+}
+
+const withResult = ({ text, result }) => result ? `${text.replace(/\.$/, "")}, ${result}.` : text;
+
+/** Lets the candidate change a bullet and its suggested result before it is saved. */
+function resultForm(result, bullet, job) {
+  const box = el("textarea", { required: true, minLength: 20, maxLength: 500, rows: 5, value: withResult(bullet) });
+  const problem = el("div", { role: "status" }), save = el("button", { className: "button" }, "Save");
+  const form = el("form", { className: "complete" },
+    el("label", {}, bullet.result ? "Correct the numbers or the text" : "Add your result, or change the text", box),
+    el("p", { className: "soft small" }, `Saved in this resume and in your base resume under ${job.company}, so you do this once.`), problem, save);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    save.disabled = true;
+    try { showResult(await send(`/api/results/${result.id}/complete`, { bullet, text: box.value })); loadRecent(); }
+    catch (error) { problem.replaceChildren(el("p", { className: "notice bad" }, error.message)); save.disabled = false; box.focus(); }
+  };
+  form.open = () => box.focus();
+  return form;
+}
+
+function bulletRows(result, bullets) {
+  const problem = el("div", { role: "status" });
+  const act = async (path, body) => {
+    rows.querySelectorAll("button").forEach(button => { button.disabled = true; });
+    try { showResult(await send(`/api/results/${result.id}/${path}`, body)); loadRecent(); }
+    catch (error) {
+      problem.replaceChildren(el("p", { className: "notice bad" }, error.message));
+      rows.querySelectorAll("button").forEach(button => { button.disabled = false; });
+    }
+  };
+  const link = (name, bullet, onclick) => {
+    const button = el("button", { className: "link", type: "button", onclick }, name);
+    button.setAttribute("aria-label", `${name}: ${bullet.text}`);
+    return button;
+  };
+  const rows = el("ul", { className: "drafts" }, ...bullets.map(bullet => {
+    const job = result.resume.jobs[bullet.job - 1];
+    const remove = link(bullet.saved && bullet.own ? "Undo" : bullet.own ? "Not true" : "Remove", bullet, () => act("not-true", bullet));
+    if (bullet.saved) return el("li", {}, el("p", {}, bullet.text), el("div", {}, el("span", { className: "soft small" }, `At ${job.company}. Approved, and saved to your base resume.`), remove));
+    const form = resultForm(result, bullet, job);
+    form.hidden = true;
+    const edit = link(bullet.result ? "Edit" : "Add your result", bullet, () => {
+      form.hidden = !form.hidden;
+      edit.setAttribute("aria-expanded", String(!form.hidden));
+      if (!form.hidden) form.open();
+    });
+    edit.setAttribute("aria-expanded", "false");
+    const approve = bullet.result && link("Approve", bullet, () => act("complete", { bullet, text: withResult(bullet) }));
+    return el("li", {}, el("p", {}, bullet.text),
+      bullet.result && el("p", { className: "suggested" }, el("span", { className: "small" }, "Estimated result, not on your resume"), bullet.result),
+      el("div", {}, el("span", { className: "soft small" }, `At ${job.company}`), el("span", {}, approve, edit, remove)), form);
+  }));
+  return [rows, problem];
+}
+
+function addedBullets(result) {
+  const drafted = result.added_bullets.filter(bullet => !bullet.own);
+  return drafted.length > 0 && part(`Bullets to check (${drafted.length})`,
+    el("p", { className: "notice" }, "Claude drafted these because the job asks for this work and you said you have done it. Remove any that is not true for the company shown. The numbers are Claude's estimates, not your records: approve one only if it is what happened, or edit it first."), ...bulletRows(result, drafted));
+}
+
+function ownResults(result) {
+  const own = result.added_bullets.filter(bullet => bullet.own);
+  return own.length > 0 && part(`Results for your own bullets (${own.length})`,
+    el("p", { className: "soft" }, "These bullets of yours state no result. Approve an estimate only if it is what happened, or edit it first."), ...bulletRows(result, own));
 }
 
 function details(result) {
@@ -166,7 +270,7 @@ function roleMatch({ role }) {
     el("p", { className: "total" }, el("b", {}, String(role.total)), el("span", { className: "soft" }, "of 100")),
     meter(role.total, role.total), el("p", {}, role.reason),
     facts([["Same kind of work", `${role.work}%`], ["Seniority", `${role.level}%`], ["Main requirements shown", `${role.requirements}%`]]),
-    el("p", { className: "soft small" }, "Claude's rating of your summary and past jobs. It does not count your skills list."));
+    el("p", { className: "soft small" }, "Claude's rating of your summary and past jobs. It does not count your skills list or anything added on your word."));
 }
 
 function spending({ usage, scoring }) {
@@ -184,7 +288,7 @@ function spending({ usage, scoring }) {
 function missingHelp(baseId) {
   const isOff = bases.some(base => base.id === baseId && !base.adds_job_skills);
   if (!isOff) return el("p", { className: "soft" }, "Add one to your base resume if it is true.");
-  return el("p", { className: "notice" }, "This base resume does not add skills that it does not list. If you have the skills your jobs ask for, turn on “Include the skills each job asks for” in ",
+  return el("p", { className: "notice" }, "This base resume does not add skills that it does not list. If you have the skills your jobs ask for, turn on “Include the skills and experience each job asks for” in ",
     el("a", { href: "#resumes" }, "Base resumes"), ", then tailor again.");
 }
 
@@ -193,19 +297,21 @@ function showResult(result) {
   const how = { jev: `chosen by Jev with ${percent(selection.confidence)} confidence`, manual: "chosen by you", only_one: "your only base resume" }[selection.method];
   const shown = coverage.filter(c => c.shown_in !== "missing").length;
   const title = el("h1", { tabIndex: -1 }, result.job_title || "Tailored resume");
-  const frame = el("iframe", { title: "Tailored resume", src: `${url}?v=${result.on_your_word.length}#navpanes=0&view=FitH` });
+  const frame = el("iframe", { title: "Tailored resume", src: `${url}?v=${result.on_your_word.length}-${result.added_bullets.length}-${result.added_bullets.filter(b => b.saved).length}#navpanes=0&view=FitH` });
   const review = el("div", { className: "card review" },
     part("ATS score",
       el("p", { className: "total" }, el("b", {}, String(ats.total)), el("span", { className: "soft" }, `of 100, was ${before.total}`)),
       meter(before.total, ats.total),
       el("p", { className: "soft small" }, "An estimate of how many of the job's words are on the resume. It does not say how well the job fits you."),
       facts([["Keywords found", `${ats.keyword_match}%`], ["Technologies covered", `${shown} of ${coverage.length}`], ["Job title in the headline", ats.title_match ? "Yes" : "No"]])),
+    addedBullets(result),
+    ownResults(result),
     roleMatch(result),
     spending(result),
     selection.uncertain && el("p", { className: "notice" }, "The match was not clear. Check that this is the right base resume, or choose one yourself and tailor again."),
     result.on_your_word.length > 0 && addedSkills(result),
     ats.missing.length > 0 && part("Keywords still missing", missingHelp(selection.base_resume_id), list(ats.missing, "chips missing")),
-    result.gaps.length > 0 && part("Prepare an example", el("p", { className: "soft" }, "The job asks for these, and no job on your resume shows them."), list(result.gaps)),
+    result.gaps.length > 0 && part("Prepare an example", el("p", { className: "soft" }, "The job asks for these, and your base resume does not show them in a job."), list(result.gaps)),
     result.corrections.length > 0 && part("Removed by the truth check", list(result.corrections.map(c => `${c.where}: ${c.reason}`))),
     details(result));
   $("result").replaceChildren(
@@ -225,13 +331,14 @@ async function openResult(id) {
 
 async function go(isFirst) {
   const [name, id] = location.hash.slice(1).split("/");
-  const screen = name === "resumes" || name === "dashboard" || (name === "result" && id) ? name : "tailor";
-  for (const section of ["tailor", "result", "resumes", "dashboard"]) $(section).hidden = section !== screen;
+  const screen = ["resumes", "history", "dashboard"].includes(name) || (name === "result" && id) ? name : "tailor";
+  for (const section of ["tailor", "result", "resumes", "history", "dashboard"]) $(section).hidden = section !== screen;
   document.querySelectorAll("nav a").forEach(link => {
     if (link.hash === (screen === "result" ? "#tailor" : `#${screen}`)) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
   if (screen === "result") await openResult(id);
+  if (screen === "history") await showHistory();
   if (screen === "dashboard") await showDashboard();
   if (isFirst === true) return;
   scrollTo(0, 0);

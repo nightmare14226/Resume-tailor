@@ -91,6 +91,35 @@ class AddedSkill(BaseModel):
     group: str
 
 
+class JobSkills(BaseModel):
+    job: int
+    skills: list[str]
+
+
+class DraftBullet(BaseModel):
+    job: int
+    """1 is the most recent."""
+    text: str
+    result: str
+    """A suggested achievement. It stays off the resume until the candidate approves it."""
+
+
+class OwnResult(BaseModel):
+    source: int
+    """The number of a bullet of the base resume that states no result."""
+    result: str
+
+
+class AddedBullet(DraftBullet):
+    result: str = ""
+    saved: bool = False
+    """The candidate approved it, so the base resume has it too."""
+    own: str = ""
+    """The candidate's bullet in the base resume, when only the result is new."""
+    before: str = ""
+    """That bullet on this resume, before its result was approved."""
+
+
 class TailoredContent(BaseModel):
     job_title: str
     company: str
@@ -98,6 +127,9 @@ class TailoredContent(BaseModel):
     keywords: list[TechNeed]
     drop_skills: list[str]
     add_skills: list[AddedSkill]
+    skill_jobs: list[JobSkills]
+    add_bullets: list[DraftBullet]
+    add_results: list[OwnResult]
     summary: str
     bullets: list[TailoredBullet]
     gaps: list[str]
@@ -178,14 +210,39 @@ class Dashboard(BaseModel):
     calls: list[UsageEntry]
 
 
-class ResultSummary(BaseModel):
+class HistoryEntry(BaseModel):
+    """One tailored resume: a row of the history database."""
+
     id: str
-    title: str
-    company: str
-    base_resume_id: str
-    score: int
     created: float
     """Seconds since 1970."""
+    role: str
+    company: str
+    base_resume_id: str
+    ats: int
+    keyword_match: int
+    role_match: int | None
+    tokens: int
+    """Read and written by Claude, for this resume."""
+    cached_tokens: int
+    """Part of the tokens: reused from an earlier resume, at a lower price."""
+    cost: float | None
+    saved: float | None
+    """Dollars that the reuse saved. Below 0 when tokens were stored for reuse and none reused."""
+    estimated: bool
+    is_here: bool = True
+    """This copy of the app has the resume. Copies that share a database also list each other's."""
+
+
+class History(BaseModel):
+    entries: list[HistoryEntry]
+    """The newest first."""
+    count: int
+    """How many match the search, also those not in this answer. The sums are for all of them."""
+    tokens: int
+    cached_tokens: int
+    cost: float
+    saved: float
 
 
 class Result(BaseModel):
@@ -202,6 +259,9 @@ class Result(BaseModel):
     """Share of the base resume's skills that the result keeps, from 0 to 1."""
     on_your_word: list[str] = []
     """Skills added because the candidate says they have them. The base resume lacks them."""
+    added_bullets: list[AddedBullet] = []
+    """Bullets drafted because the candidate says they have the experience the job asks for, and
+    bullets of the candidate that have a suggested result."""
     job_title: str = ""
     company: str = ""
     """The employer, or empty when the job ad does not name it."""

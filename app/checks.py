@@ -11,6 +11,7 @@ from difflib import get_close_matches
 
 from app import ats
 from app.models import (
+    AddedBullet,
     BaseResume,
     Correction,
     Coverage,
@@ -219,6 +220,13 @@ _NOT_A_SKILL = re.compile(
     re.IGNORECASE,
 )
 OTHER_SKILLS = "Engineering practices"
+MAX_ADDED_BULLETS = 6
+_TEAM = re.compile(r"\b(?:led|leading|mentor\w*|managed|supervis\w*)\b", re.IGNORECASE)
+MAX_OWN_RESULTS = 5
+_MEASURES = "p50 p90 p95 p99 SLA SLO MTTR API CI CD PR KB MB GB TB RPS QPS"
+"""Words for a result that are not technologies."""
+_HIDDEN_LINK = re.compile(r"://(?:[\w-]+\.)?github\.(?:com|io)\b", re.IGNORECASE)
+"""Links that the resume does not show."""
 
 
 def _asked_for(skill: str, job_description: str) -> bool:
@@ -236,10 +244,10 @@ def _asked_for(skill: str, job_description: str) -> bool:
 
 def add_on_your_word(
     resume: Resume, content: TailoredContent, base: BaseResume, job_description: str
-) -> tuple[list[str], list[Coverage]]:
-    """Add the job's skills to the skills list when the candidate says they have them.
+) -> tuple[list[str], list[AddedBullet], list[Correction], list[Coverage]]:
+    """Add the skills and the experience that the job asks for and the candidate says they have.
 
-    Only the list: the candidate never said in which job, so no bullet may claim it.
+    The candidate never said in which job, so the page lists every addition for them to check.
     """
     refused = {skill.casefold() for skill in base.not_my_skills}
     added: list[str] = []
@@ -268,7 +276,129 @@ def add_on_your_word(
     for need in content.required_tech:
         if not need.resume:
             need.resume = next((s for s in added if ats.shows(s, need.asked)), "")
-    return added, _coverage(resume, content)
+    bullets, corrections = [], []
+    if base.adds_job_skills:
+        bullets, corrections = _add_bullets(resume, content, base, job_description)
+    _fill_technologies(resume, content, base, bullets)
+    if base.adds_job_skills:
+        bullets += _own_results(resume, content, base, job_description)
+    return added, bullets, corrections, _coverage(resume, content)
+
+
+def _add_bullets(
+    resume: Resume, content: TailoredContent, base: BaseResume, job_description: str
+) -> tuple[list[AddedBullet], list[Correction]]:
+    """Put the drafted bullets in the recent jobs. They may name only what the job ad or the
+    resume names, and no number, team role, degree or certificate."""
+    known = f"{ats.as_text(resume)}\n{job_description}"
+    if ats.mentions(known, "AWS"):
+        known += "\nAmazon"
+    asked = [need.asked for need in content.required_tech + content.keywords]
+    numbers = "\n".join(asked + [i for group in resume.skills for i in group.items])
+    kept: list[AddedBullet] = []
+    corrections = []
+    for bullet in content.add_bullets:
+        text = bullet.text.strip()
+        recent = min(SENIOR_JOBS, len(resume.jobs))
+        position = bullet.job - 1 if 1 <= bullet.job <= recent else 0
+        if not text or not resume.jobs or len(kept) == MAX_ADDED_BULLETS:
+            continue
+        job = resume.jobs[position]
+        reason = _problem(text, numbers, known, set(), [])
+        if refused := [s for s in base.not_my_skills if ats.mentions(text, s)]:
+            reason = "you removed this skill before: " + ", ".join(refused)
+        elif _TEAM.search(text) or _NOT_A_SKILL.search(text):
+            reason = "a drafted bullet cannot claim a team role, years or a certificate"
+        if reason:
+            corrections.append(
+                Correction(where=job.company, reason=reason, rejected_text=text)
+            )
+            continue
+        # After the job's own three strongest bullets.
+        job.bullets.insert(3 + sum(b.job == position + 1 for b in kept), text)
+        result = _suggestion(bullet.result, known, base)
+        kept.append(AddedBullet(job=position + 1, text=text, result=result))
+    return kept, corrections
+
+
+def _suggestion(result: str, known: str, base: BaseResume) -> str:
+    """A result for the candidate to approve, or empty when it is no use to them.
+
+    Only they know if its numbers are true, so it stays off the resume until they say so.
+    """
+    result = result.strip(" ,.")
+    if (
+        "__" in result
+        or not _NUMBER.search(re.sub(r"\bp\d\d\b", "", result))  # p95 is a name.
+        or _problem(result, result, f"{known}\n{_MEASURES}", set(), [])
+        or _TEAM.search(result)
+        or any(ats.mentions(result, skill) for skill in base.not_my_skills)
+    ):
+        return ""
+    return result
+
+
+def _own_results(
+    resume: Resume, content: TailoredContent, base: BaseResume, job_description: str
+) -> list[AddedBullet]:
+    """Suggest results for the candidate's own bullets that state none."""
+    known = f"{ats.as_text(resume)}\n{job_description}"
+    sources = [
+        (position, text)
+        for position, job in enumerate(base.resume.jobs)
+        for text in job.bullets
+    ]
+    tailored = {bullet.source: bullet.text.strip() for bullet in content.bullets}
+    found: dict[int, AddedBullet] = {}
+    for new in content.add_results:
+        if not 0 <= new.source < len(sources) or len(found) == MAX_OWN_RESULTS:
+            continue
+        position, own = sources[new.source]
+        shown = resume.jobs[position].bullets
+        text = next((t for t in (tailored.get(new.source), own) if t in shown), "")
+        result = _suggestion(new.result, known, base)
+        if text and result and not _NUMBER.search(own):
+            found[new.source] = AddedBullet(
+                job=position + 1, text=text, result=result, own=own
+            )
+    return list(found.values())
+
+
+def _fill_technologies(
+    resume: Resume,
+    content: TailoredContent,
+    base: BaseResume,
+    bullets: list[AddedBullet],
+) -> None:
+    """Give each job its technologies line, so that the experience shows the skills list too."""
+    skills = [
+        item.split(" (")[0]
+        for group in resume.skills
+        if group.name != OTHER_SKILLS  # "On-call" is not a technology.
+        for item in group.items
+    ]
+
+    def add(job: Job, names: list[str]) -> None:
+        new = [name for name in names if not ats.mentions(job.tech, name)]
+        job.tech = ", ".join([*filter(None, [job.tech.strip().rstrip(".")]), *new])
+
+    for position, job in enumerate(resume.jobs):
+        if not job.tech:
+            held = _job_text(base.resume.jobs[position])
+            add(job, [skill for skill in skills if ats.mentions(held, skill)])
+        drafted = "\n".join(b.text for b in bullets if b.job == position + 1)
+        add(job, [skill for skill in skills if ats.mentions(drafted, skill)])
+    if not base.adds_job_skills or not resume.jobs:
+        return
+    places = {
+        skill.split(" (")[0].strip().casefold(): place.job - 1
+        for place in content.skill_jobs
+        if 1 <= place.job <= len(resume.jobs)
+        for skill in place.skills
+    }
+    for skill in skills:
+        if not ats.mentions(_work_text(resume.jobs), skill):
+            add(resume.jobs[places.get(skill.casefold(), 0)], [skill])
 
 
 def take_back(result: Result, skill: str) -> None:
@@ -276,17 +406,94 @@ def take_back(result: Result, skill: str) -> None:
     for group in result.resume.skills:
         group.items = [item for item in group.items if item != skill]
     result.resume.skills = [group for group in result.resume.skills if group.items]
+    for job in result.resume.jobs:
+        job.tech = ", ".join(item for item in job.tech.split(", ") if item != skill)
+    for bullet in list(result.added_bullets):
+        if ats.mentions(f"{bullet.text}\n{bullet.result}", skill):
+            _remove_bullet(result, bullet)
     result.on_your_word.remove(skill)
     for entry in result.coverage:
         if entry.proof == skill:
             entry.proof, entry.shown_in = "", "missing"
+    _score_again(result)
+
+
+def take_back_bullet(result: Result, bullet: AddedBullet) -> None:
+    """Remove a drafted bullet, or the suggested result of the candidate's own bullet."""
+    _remove_bullet(result, bullet)
+    _score_again(result)
+
+
+def complete_bullet(result: Result, bullet: AddedBullet, text: str) -> AddedBullet:
+    """Put the text that the candidate approved on the resume."""
+    bullets = result.resume.jobs[bullet.job - 1].bullets
+    bullets[bullets.index(bullet.text)] = text
+    done = AddedBullet(
+        job=bullet.job,
+        text=text,
+        saved=True,
+        own=bullet.own,
+        before=bullet.text if bullet.own else "",
+    )
+    result.added_bullets[result.added_bullets.index(bullet)] = done
+    _score_again(result)
+    return done
+
+
+def _in_base(bullet: AddedBullet) -> str:
+    """The bullet as the base resume has it: without the wording made for this one job."""
+    if not bullet.own:
+        return bullet.text
+    if not bullet.saved:
+        return bullet.own
+    start = bullet.before.rstrip(". ")
+    if not bullet.text.startswith(start):
+        return bullet.text  # The candidate rewrote it.
+    return bullet.own.rstrip(". ") + bullet.text.removeprefix(start)
+
+
+def update_base(
+    base: BaseResume, result: Result, old: AddedBullet, new: AddedBullet | None
+) -> None:
+    """Save an approved bullet in the base resume, or undo that when there is no new one."""
+    done = result.resume.jobs[old.job - 1]
+    for job in base.resume.jobs:
+        if (job.title, job.company, job.years) == (
+            done.title,
+            done.company,
+            done.years,
+        ):
+            now = _in_base(old)
+            if old.own:
+                text = _in_base(new) if new else old.own
+                job.bullets = [text if b == now else b for b in job.bullets]
+                return
+            job.bullets = [b for b in job.bullets if b != now]
+            if new:
+                job.bullets.append(new.text)
+            return
+
+
+def _remove_bullet(result: Result, bullet: AddedBullet) -> None:
+    bullets = result.resume.jobs[bullet.job - 1].bullets
+    if not bullet.own:
+        bullets.remove(bullet.text)
+    elif bullet.saved:
+        bullets[bullets.index(bullet.text)] = bullet.before
+    result.added_bullets.remove(bullet)
+
+
+def _score_again(result: Result) -> None:
     result.ats = ats.score(
         result.resume, result.job_title, result.required_tech, result.keywords
     )
 
 
 def build_resume(
-    base: Resume, content: TailoredContent, job_description: str
+    base: Resume,
+    content: TailoredContent,
+    job_description: str,
+    any_role: bool = False,
 ) -> tuple[Resume, list[Correction], list[Coverage]]:
     corrections: list[Correction] = []
     jd_names = _job_only_names(job_description)
@@ -331,6 +538,8 @@ def build_resume(
             reason = _problem(text, original, source_text, jd_names, needs)
             if _SHARED.match(original) and not _SHARED.match(text):
                 reason = reason or "claims more than the original: it was shared work"
+            if lost := set(_NUMBER.findall(original)) - set(_NUMBER.findall(text)):
+                reason = reason or f"leaves out a result: {', '.join(sorted(lost))}"
             if reason:
                 corrections.append(
                     Correction(where=job.company, reason=reason, rejected_text=text)
@@ -358,9 +567,15 @@ def build_resume(
     ]
     skills = _choose_skills(base.skills, content.drop_skills, needed)
     resume = base.model_copy(
-        update={"summary": summary, "skills": skills, "jobs": jobs}
+        update={
+            "summary": summary,
+            "skills": skills,
+            "jobs": jobs,
+            "links": [link for link in base.links if not _HIDDEN_LINK.search(link)],
+        }
     )
-    headline = ats.make_headline(resume, content.job_title, content.required_tech)
-    resume.headline = headline
+    resume.headline = ats.make_headline(
+        resume, content.job_title, content.required_tech, any_role
+    )
     resume.skills = ats.label_skills(resume, job_description)
     return resume, corrections, _coverage(resume, content)
