@@ -1,12 +1,22 @@
-"""Files on disk: data/base_resumes/<id>.json and data/results/<id>/."""
+"""Files on disk: data/base_resumes/<id>.json and data/results/<id>/ and usage.jsonl."""
 
 import re
+import time
 from pathlib import Path
 
 from pydantic import ValidationError
 
+from app import prices
 from app.config import ServiceError, Settings
-from app.models import BaseResume, Result, ResultSummary
+from app.models import (
+    BaseResume,
+    Dashboard,
+    Result,
+    ResultSummary,
+    ScoreEntry,
+    Usage,
+    UsageEntry,
+)
 
 
 def slug(label: str) -> str:
@@ -17,6 +27,7 @@ class Store:
     def __init__(self, settings: Settings):
         self.bases = settings.data_dir / "base_resumes"
         self.results = settings.data_dir / "results"
+        self.usage_log = settings.data_dir / "usage.jsonl"
         self.bases.mkdir(parents=True, exist_ok=True)
         self.results.mkdir(parents=True, exist_ok=True)
 
@@ -83,19 +94,65 @@ class Store:
                     company=result.company,
                     base_resume_id=result.selection.base_resume_id,
                     score=result.ats.total,
-                    created=job.stat().st_mtime,
+                    created=result.created,
                 )
             )
         return found
 
+    def log_usage(self, usage: Usage, purpose: str) -> None:
+        entry = UsageEntry(time=time.time(), purpose=purpose, **usage.model_dump())
+        with self.usage_log.open("a", encoding="utf-8") as log:
+            log.write(entry.model_dump_json() + "\n")
+
+    def dashboard(self) -> Dashboard:
+        calls = []
+        if self.usage_log.exists():
+            for line in self.usage_log.read_text(encoding="utf-8").splitlines():
+                try:
+                    calls.append(UsageEntry.model_validate_json(line))
+                except ValidationError:
+                    continue  # Cut short, such as by a full disk.
+        resumes = []
+        for path in self.results.glob("*/result.json"):
+            try:
+                result = self.load_result(path.parent.name)
+            except ServiceError:
+                continue
+            resumes.append(
+                ScoreEntry(
+                    time=result.created,
+                    keyword_match=result.ats.keyword_match,
+                    role_match=result.role.total if result.role else None,
+                    ats=result.ats.total,
+                )
+            )
+            if result.usage.estimated:  # Made before there was a log.
+                calls.append(
+                    UsageEntry(
+                        time=result.created,
+                        purpose="tailoring",
+                        **result.usage.model_dump(),
+                    )
+                )
+        return Dashboard(resumes=resumes, calls=calls)
+
     def load_result(self, result_id: str) -> Result:
         path = self.result_file(result_id, "result.json")
         try:
-            return Result.model_validate_json(path.read_text(encoding="utf-8"))
+            result = Result.model_validate_json(path.read_text(encoding="utf-8"))
         except ValidationError as error:
             raise ServiceError(
                 "An older version of the app made this result. Tailor it again.", 410
             ) from error
+        if not result.created:
+            result.created = path.with_name("job.txt").stat().st_mtime
+        if not result.usage.model:
+            result.usage.model, result.usage.estimated = "claude-opus-5-6", True
+            if not result.usage.cached_tokens:
+                # Nearly all of a new prompt was saved to the cache, at that price.
+                result.usage.written_tokens = result.usage.input_tokens
+            result.usage.cost = prices.cost(result.usage)
+        return result
 
     def result_file(self, result_id: str, name: str) -> Path:
         path = self.results / result_id / name

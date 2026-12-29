@@ -52,8 +52,12 @@ class BaseResume(BaseModel):
     """Short name, such as "Python and AI"."""
     description: str
     """Which jobs this resume is for. Jev reads this to choose."""
-    has_job_skills: bool = False
-    """The candidate says they have the skills a job asks for, even those not listed here."""
+    adds_job_skills: bool = True
+    """The candidate says they have the skills a job asks for, even those not listed here.
+
+    Files from before this could be set on the page hold `has_job_skills: false`, which nobody
+    chose. That old name is ignored, so those resumes follow the rule too.
+    """
     not_my_skills: list[str] = []
     """Skills the candidate removed from a result. They are never added again."""
     resume: Resume
@@ -122,10 +126,56 @@ class AtsScore(BaseModel):
     missing: list[str]
 
 
+class RoleRating(BaseModel):
+    """What the scoring model returns, each from 0 to 100."""
+
+    work: int
+    level: int
+    requirements: int
+    reason: str
+
+
+class RoleMatch(RoleRating):
+    total: int
+
+
 class Usage(BaseModel):
+    """One Claude call."""
+
+    model: str = ""
     input_tokens: int
+    """Everything Claude read, cached or not."""
     cached_tokens: int
+    """Part of the input: read from the cache, at a lower price."""
+    written_tokens: int = 0
+    """Part of the input: saved to the cache, at a higher price."""
     output_tokens: int
+    cost: float | None = None
+    """Dollars, or None when the price is not known."""
+    estimated: bool = False
+    """An older version of the app made this call and did not save its cost."""
+
+
+class UsageEntry(Usage):
+    """A line of the usage log."""
+
+    time: float
+    purpose: str
+    """"tailoring", "scoring" or "reading a resume"."""
+
+
+class ScoreEntry(BaseModel):
+    time: float
+    keyword_match: int
+    role_match: int | None
+    ats: int
+
+
+class Dashboard(BaseModel):
+    """One entry per resume and per Claude call. The page groups them by its own days."""
+
+    resumes: list[ScoreEntry]
+    calls: list[UsageEntry]
 
 
 class ResultSummary(BaseModel):
@@ -158,6 +208,12 @@ class Result(BaseModel):
     required_tech: list[TechNeed] = []
     keywords: list[TechNeed] = []
     usage: Usage
+    """The tailoring call."""
+    role: RoleMatch | None = None
+    """Missing when the scoring model did not answer."""
+    scoring: Usage | None = None
+    created: float = 0
+    """Seconds since 1970, or 0 for a result from an older version of the app."""
     pages: int
 
     @computed_field

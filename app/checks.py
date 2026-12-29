@@ -243,7 +243,7 @@ def add_on_your_word(
     """
     refused = {skill.casefold() for skill in base.not_my_skills}
     added: list[str] = []
-    for new in content.add_skills if base.has_job_skills else []:
+    for new in content.add_skills if base.adds_job_skills else []:
         skill = new.skill.strip()
         if (
             not skill

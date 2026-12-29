@@ -1,5 +1,7 @@
 """Job description -> Jev picks the base resume -> Claude tailors it -> JSON -> PDF."""
 
+import asyncio
+import time
 import uuid
 from typing import Annotated
 
@@ -19,7 +21,16 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app import ats, checks, login, pdf, selector, writer
 from app.config import ROOT, ServiceError, Settings
-from app.models import BaseResume, Result, ResultSummary, Resume, Selection
+from app.models import (
+    BaseResume,
+    Dashboard,
+    Result,
+    ResultSummary,
+    Resume,
+    RoleMatch,
+    Selection,
+    Usage,
+)
 from app.store import Store
 
 MAX_UPLOAD = 5 * 1024 * 1024
@@ -129,6 +140,16 @@ def _count_skills(resume: Resume) -> int:
     return sum(len(group.items) for group in resume.skills)
 
 
+async def _rate_role(
+    resume: Resume, job_description: str, client
+) -> tuple[RoleMatch | None, Usage | None]:
+    try:
+        return await writer.rate_role(resume, job_description, client, settings)
+    except ServiceError as error:
+        print(f"The role was not scored: {error}", flush=True)
+        return None, None  # The resume is ready and paid for, so still deliver it.
+
+
 class TailorRequest(BaseModel):
     job_description: str = Field(min_length=100, max_length=40_000)
     base_resume_id: str | None = None
@@ -151,7 +172,7 @@ async def status() -> dict[str, bool]:
 
 @app.get("/api/base-resumes")
 async def list_base_resumes() -> list[dict[str, str | bool]]:
-    shown = {"id", "label", "description", "has_job_skills"}
+    shown = {"id", "label", "description", "adds_job_skills"}
     return [base.model_dump(include=shown) for base in Store(settings).list_bases()]
 
 
@@ -160,7 +181,7 @@ async def add_base_resume(
     label: Annotated[str, Form(min_length=1, max_length=60)],
     description: Annotated[str, Form(min_length=1, max_length=400)],
     file: Annotated[UploadFile, File()],
-    has_job_skills: Annotated[bool, Form()] = False,
+    adds_job_skills: Annotated[bool, Form()] = False,
 ) -> BaseResume:
     store = Store(settings)
     new_id = store.check_new_label(label)
@@ -174,7 +195,7 @@ async def add_base_resume(
         id=new_id,
         label=label,
         description=description,
-        has_job_skills=has_job_skills,
+        adds_job_skills=adds_job_skills,
         resume=resume,
     )
     store.save_base(base)
@@ -208,7 +229,7 @@ async def set_job_skills(base_id: str, request: JobSkills) -> None:
     """Whether the candidate has the skills that jobs ask for, also those not listed."""
     store = Store(settings)
     base = store.load_base(base_id)
-    base.has_job_skills = request.on
+    base.adds_job_skills = request.on
     store.save_base(base)
 
 
@@ -245,7 +266,10 @@ async def tailor(request: TailorRequest) -> Result:
         resume, content, base, request.job_description
     )
     wanted = (content.job_title, content.required_tech, content.keywords)
-    document, pages = await pdf.make_pdf(resume, settings)
+    (document, pages), (role, scoring) = await asyncio.gather(
+        pdf.make_pdf(resume, settings),
+        _rate_role(resume, request.job_description, client),
+    )
     result = Result(
         id=uuid.uuid4().hex,
         selection=selection,
@@ -262,10 +286,18 @@ async def tailor(request: TailorRequest) -> Result:
         required_tech=content.required_tech,
         keywords=content.keywords,
         usage=usage,
+        role=role,
+        scoring=scoring,
+        created=time.time(),
         pages=pages,
     )
     store.save_result(result, document, request.job_description)
     return result
+
+
+@app.get("/api/dashboard")
+async def dashboard() -> Dashboard:
+    return Store(settings).dashboard()
 
 
 @app.get("/api/results")

@@ -38,14 +38,14 @@ async function loadBases() {
 }
 
 function jobSkillsSwitch(base) {
-  const box = el("input", { type: "checkbox", checked: base.has_job_skills });
+  const box = el("input", { type: "checkbox", checked: base.adds_job_skills });
   box.setAttribute("aria-label", `Include the skills each job asks for: ${base.label}`);
   box.onchange = async () => {
     box.disabled = true;
     try {
       await api(`/api/base-resumes/${base.id}/job-skills`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: box.checked }) });
-      base.has_job_skills = box.checked;
-    } catch (error) { box.checked = base.has_job_skills; report("addStatus", error.message); }
+      base.adds_job_skills = box.checked;
+    } catch (error) { box.checked = base.adds_job_skills; report("addStatus", error.message); }
     finally { box.disabled = false; }
   };
   return el("label", { className: "check" }, box, "Include the skills each job asks for");
@@ -150,18 +150,39 @@ function addedSkills(result) {
 }
 
 function details(result) {
-  const { selection, coverage, usage } = result;
+  const { selection, coverage } = result;
   const names = where => coverage.filter(c => c.shown_in === where).map(c => c.asked).join(", ");
   const chances = Object.entries(selection.probabilities).sort((a, b) => b[1] - a[1]).map(([id, share]) => [`Match with ${baseName(id)}`, percent(share)]);
   const places = [["Shown in your work", "experience"], ["Only in your skills list", "skills"], ["Not on this resume", "missing"]].filter(([, where]) => names(where));
   return el("details", {}, el("summary", {}, "Technologies and details"),
     ...places.map(([title, where]) => el("div", {}, el("h3", {}, title), el("p", { className: "soft" }, names(where)))),
-    facts([...chances, ["Skills kept", percent(result.skills_kept)], ["Claude tokens read", usage.input_tokens.toLocaleString()], ["Reused at a lower price", usage.cached_tokens.toLocaleString()], ["Claude tokens written", usage.output_tokens.toLocaleString()]]),
+    facts([...chances, ["Skills kept", percent(result.skills_kept)]]),
     el("p", {}, el("a", { href: `/api/results/${result.id}/resume.json`, target: "_blank" }, "View the JSON")));
 }
 
+function roleMatch({ role }) {
+  if (!role) return part("Role match", el("p", { className: "soft" }, "This resume has no role match score."));
+  return part("Role match",
+    el("p", { className: "total" }, el("b", {}, String(role.total)), el("span", { className: "soft" }, "of 100")),
+    meter(role.total, role.total), el("p", {}, role.reason),
+    facts([["Same kind of work", `${role.work}%`], ["Seniority", `${role.level}%`], ["Main requirements shown", `${role.requirements}%`]]),
+    el("p", { className: "soft small" }, "Claude's rating of your summary and past jobs. It does not count your skills list."));
+}
+
+function spending({ usage, scoring }) {
+  const calls = [["Tailoring", usage], ["Role match", scoring]].filter(([, call]) => call);
+  const modelName = id => id.replace(/^claude-(\w)(\w*)-(\d+)-(\d+).*$/, (_, first, rest, major, minor) => `${first.toUpperCase()}${rest} ${major}.${minor}`);
+  const total = field => calls.reduce((sum, [, call]) => sum + (call[field] ?? 0), 0);
+  const row = (name, model, read, written, cost) => el("tr", {}, el("th", { scope: "row" }, name, model && el("span", { className: "soft small" }, model)), ...[read.toLocaleString(), written.toLocaleString(), cost].map(value => el("td", {}, value)));
+  return part("Tokens and cost",
+    el("p", { className: "total" }, el("b", {}, `${usage.estimated ? "About " : ""}${money(total("cost"))}`), el("span", { className: "soft" }, `${(total("input_tokens") + total("output_tokens")).toLocaleString()} tokens`)),
+    el("table", {}, el("thead", {}, el("tr", {}, ...["Step", "Read", "Written", "Cost"].map(name => el("th", { scope: "col" }, name)))),
+      el("tbody", {}, ...calls.map(([name, call]) => row(name, modelName(call.model), call.input_tokens, call.output_tokens, call.cost === null ? "Not known" : money(call.cost))))),
+    usage.cached_tokens > 0 && el("p", { className: "soft small" }, `${usage.cached_tokens.toLocaleString()} of the tokens read were reused from your last resume, at a much lower price.`));
+}
+
 function missingHelp(baseId) {
-  const isOff = bases.some(base => base.id === baseId && !base.has_job_skills);
+  const isOff = bases.some(base => base.id === baseId && !base.adds_job_skills);
   if (!isOff) return el("p", { className: "soft" }, "Add one to your base resume if it is true.");
   return el("p", { className: "notice" }, "This base resume does not add skills that it does not list. If you have the skills your jobs ask for, turn on “Include the skills each job asks for” in ",
     el("a", { href: "#resumes" }, "Base resumes"), ", then tailor again.");
@@ -179,6 +200,8 @@ function showResult(result) {
       meter(before.total, ats.total),
       el("p", { className: "soft small" }, "An estimate of how many of the job's words are on the resume. It does not say how well the job fits you."),
       facts([["Keywords found", `${ats.keyword_match}%`], ["Technologies covered", `${shown} of ${coverage.length}`], ["Job title in the headline", ats.title_match ? "Yes" : "No"]])),
+    roleMatch(result),
+    spending(result),
     selection.uncertain && el("p", { className: "notice" }, "The match was not clear. Check that this is the right base resume, or choose one yourself and tailor again."),
     result.on_your_word.length > 0 && addedSkills(result),
     ats.missing.length > 0 && part("Keywords still missing", missingHelp(selection.base_resume_id), list(ats.missing, "chips missing")),
@@ -202,18 +225,20 @@ async function openResult(id) {
 
 async function go(isFirst) {
   const [name, id] = location.hash.slice(1).split("/");
-  const screen = name === "resumes" || (name === "result" && id) ? name : "tailor";
-  for (const section of ["tailor", "result", "resumes"]) $(section).hidden = section !== screen;
+  const screen = name === "resumes" || name === "dashboard" || (name === "result" && id) ? name : "tailor";
+  for (const section of ["tailor", "result", "resumes", "dashboard"]) $(section).hidden = section !== screen;
   document.querySelectorAll("nav a").forEach(link => {
-    if (link.hash === (screen === "resumes" ? "#resumes" : "#tailor")) link.setAttribute("aria-current", "page");
+    if (link.hash === (screen === "result" ? "#tailor" : `#${screen}`)) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
   if (screen === "result") await openResult(id);
+  if (screen === "dashboard") await showDashboard();
   if (isFirst === true) return;
   scrollTo(0, 0);
   $(screen).querySelector("h1")?.focus({ preventScroll: true });
 }
 addEventListener("hashchange", go);
+document.querySelectorAll("input[name=period]").forEach(choice => { choice.onchange = drawDashboard; });
 
 $("signOut").onclick = async () => {
   try { await api("/logout", { method: "POST" }); location.href = "/login"; }

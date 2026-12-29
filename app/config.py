@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     typesafe_api_key: str = ""
     tailor_model: str = "claude-opus-5-6"
     tailor_effort: str = "low"
+    score_model: str = "claude-haiku-5-5"
+    """Rates how well the candidate's work fits the role."""
     jev_model: str = "jev-latest"
     jev_url: str = "https://api.typesafe.ai/v1/systemone"
     pdf_browser_channel: str = "chrome"

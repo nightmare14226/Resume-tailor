@@ -28,15 +28,25 @@ Open <http://localhost:8100>. Restart after changing `.env`.
 
 Applicant tracking systems (ATS) search for literal words. The score is an estimate: 70% for the job's keywords found word for word (technologies count double), 15% for the job title in the headline and 15% for having every standard section. It is shown for the base resume and the tailored one. Keywords that the resume does not show are listed as missing.
 
+The score comes from code, so it uses no tokens.
+
+## Role match
+
+Claude Haiku 5.5 rates from 0 to 100 how well the candidate's past work fits the job: the kind of work, the seniority and the main requirements, in equal parts. It reads the summary and the jobs, not the skills list, because the skills list copies the job's words. It costs about $0.0005 per resume, and the same resume can score a few points higher or lower each time. If it fails, the resume is still made.
+
 ## Skills you have but did not list
 
 Keep **Include the skills each job asks for** on for a base resume when you have the skills that your jobs ask for, even if the resume does not list them all. The app then adds them to the skills list in the job's own words, never to a bullet, because it does not know in which job you used them. The page lists what it added. **Not mine** removes a skill, without using Claude, and saves it in `not_my_skills` so that it is never added again.
 
-It is on for a resume you upload as a PDF, and you can change it for each resume under **Base resumes**. A JSON file keeps its own setting, `has_job_skills`. Turn it off for someone who has not said that they have those skills.
+It is on for every base resume until you turn it off under **Base resumes**. In the JSON file it is `adds_job_skills`. Turn it off for someone who has not said that they have those skills.
 
 ## Tokens
 
-Each result shows the tokens it used. The prompt and the base resume are reused at a lower price for 5 minutes, so tailoring to several jobs in a row costs less. Adding a base resume uses Claude once.
+Each result shows the tokens and the cost of each Claude call. The **Dashboard** shows resumes, tokens, money and average scores by day and by month, in your browser's time zone. It counts every Claude call that answered, also for reading a PDF or when no resume came out of it. The calls are saved in `data/usage.jsonl`.
+
+The costs come from the price table in `app/prices.py`. Update it when Anthropic's prices change. Jev costs far less than a cent per job and is not counted.
+
+The prompt and the base resume are reused at a lower price for 5 minutes, so tailoring to several jobs in a row costs less. Adding a base resume uses Claude once.
 
 ## Base resumes
 
@@ -49,6 +59,7 @@ Each base resume is one JSON file in `data/base_resumes/`, and that file is what
 | `prompts/tailoring.md` | The tailoring prompt. Edits apply to the next resume. |
 | `app/selector.py` | The Jev call |
 | `app/writer.py` | The Claude calls |
+| `app/prices.py` | What each Claude model costs |
 | `app/login.py` | Sign-in with the app's password. It is off until `APP_PASSWORD` is set. |
 | `app/static/` | The pages |
 | `app/ats.py` | Keyword matching, the headline and the ATS score. The word tables at the top are safe to extend. |

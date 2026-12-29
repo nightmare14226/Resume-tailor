@@ -12,6 +12,7 @@
     <nav aria-label="Main">
       <a href="#tailor">Tailor</a>
       <a href="#resumes">Base resumes</a>
+      <a href="#dashboard">Dashboard</a>
     </nav>
     <button id="signOut" class="link" type="button" hidden>Sign out</button>
   </div>
@@ -75,13 +76,27 @@
           <input id="description" name="description" required maxlength="400" placeholder="Backend jobs using Java and Spring Boot">
         </div>
         <div class="forPdf">
-          <label class="check"><input name="has_job_skills" type="checkbox" value="true" checked aria-describedby="skillsHelp">Include the skills each job asks for</label>
+          <label class="check"><input name="adds_job_skills" type="checkbox" value="true" checked aria-describedby="skillsHelp">Include the skills each job asks for</label>
           <p id="skillsHelp" class="soft small">For skills you have but did not list. They go in the skills list, and you can remove any of them from a result.</p>
         </div>
         <button class="button">Add resume</button>
         <div id="addStatus" role="status"></div>
       </form>
     </div>
+  </section>
+
+  <section id="dashboard" hidden>
+    <div class="head"><div>
+      <h1 tabindex="-1">Dashboard</h1>
+      <p class="soft">Resumes, Claude tokens and cost, and how well they match.</p>
+    </div></div>
+    <div id="tiles" class="tiles"></div>
+    <fieldset class="switch">
+      <legend class="hide">Show the numbers for</legend>
+      <label><input type="radio" name="period" value="days" checked>Last 30 days</label>
+      <label><input type="radio" name="period" value="months">Last 12 months</label>
+    </fieldset>
+    <div id="scoped"></div>
   </section>
 </main>
 <dialog id="confirm" aria-labelledby="confirmTitle">
@@ -94,6 +109,7 @@
     </div>
   </form>
 </dialog>
+<script src="/static/dashboard.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

@@ -2,6 +2,7 @@
 
 import io
 import json
+import time
 
 import anthropic
 import httpx2
@@ -9,9 +10,9 @@ import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
-from app import login, main, writer
+from app import login, main, prices, writer
 from app.config import Settings
-from app.models import Selection
+from app.models import Selection, Usage
 from app.store import Store
 
 JD = (
@@ -20,23 +21,31 @@ JD = (
 )
 
 
-def claude(answer, stop_reason="end_turn", status=200, seen=None):
+ROLE = {"work": 90, "level": 120, "requirements": 60, "reason": "You fit well."}
+
+
+def claude(answer, stop_reason="end_turn", status=200, seen=None, role=ROLE):
     def handle(request):
+        sent = json.loads(request.content)
+        is_scoring = sent["model"] == "claude-haiku-5-5"
         if seen is not None:
-            seen.append(json.loads(request.content))
+            seen.append(sent)
+        if is_scoring and role is None:
+            return httpx2.Response(500, json={"type": "error", "error": {}})
         if status != 200:
             return httpx2.Response(
                 status,
                 json={"type": "error", "error": {"type": "api_error", "message": "x"}},
             )
-        text = answer if isinstance(answer, str) else json.dumps(answer)
+        reply = role if is_scoring else answer
+        text = reply if isinstance(reply, str) else json.dumps(reply)
         return httpx2.Response(
             200,
             json={
                 "id": "msg_1",
                 "type": "message",
                 "role": "assistant",
-                "model": "claude-opus-5-6",
+                "model": sent["model"],
                 "stop_reason": stop_reason,
                 "stop_sequence": None,
                 "content": [{"type": "text", "text": text}] if text else [],
@@ -128,9 +137,13 @@ def test_job_description_to_pdf(web, monkeypatch):
         sent
     ) and "Ada Example" not in json.dumps(sent)
     assert result["usage"] == {
+        "model": "claude-opus-5-6",
         "input_tokens": 1,
         "cached_tokens": 0,
+        "written_tokens": 0,
         "output_tokens": 1,
+        "cost": pytest.approx(24e-6),
+        "estimated": False,
     }
     assert result["skills_kept"] == 1
     assert [c["shown_in"] for c in result["coverage"]] == ["experience", "missing"]
@@ -227,10 +240,12 @@ def test_bad_requests(web):
 def test_skills_are_added_only_on_the_candidates_word(web, monkeypatch, java_base):
     monkeypatch.setattr(writer, "make_client", lambda s: claude(GOOD))
     job = {"job_description": JD + " Kubernetes, Agile and 8 years of experience."}
+    java_base.adds_job_skills = False
+    Store(main.settings).save_base(java_base)
     assert web.post("/api/tailor", json=job).json()["on_your_word"] == []
 
     store = Store(main.settings)
-    java_base.has_job_skills = True
+    java_base.adds_job_skills = True
     store.save_base(java_base)
     result = web.post("/api/tailor", json=job).json()
     # gRPC is not in the job, and years are not a skill.
@@ -252,6 +267,89 @@ def test_skills_are_added_only_on_the_candidates_word(web, monkeypatch, java_bas
     assert again["on_your_word"] == ["Agile"]
 
 
+def test_the_cheap_model_scores_the_role(web, monkeypatch):
+    seen = []
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(GOOD, seen=seen))
+    result = web.post("/api/tailor", json={"job_description": JD}).json()
+    [_, scoring] = seen
+    assert scoring["model"] == "claude-haiku-5-5" and "fallbacks" not in scoring
+    sent = scoring["messages"][0]["content"]
+    # Not the parts that copy the job's words, and no contact details.
+    assert "Built internal tools" in sent and JD.strip() in sent
+    assert "Headline" not in sent and "Skills" not in sent and "@" not in sent
+    assert result["role"] == {**ROLE, "level": 100, "total": 83}
+    assert result["usage"]["cost"] == pytest.approx(24e-6)
+    assert result["scoring"]["cost"] == pytest.approx(0.6e-6)
+
+
+def test_a_resume_is_delivered_without_the_role_score(web, monkeypatch):
+    for bad in (None, "not json"):
+        monkeypatch.setattr(
+            writer, "make_client", lambda s, bad=bad: claude(GOOD, role=bad)
+        )
+        response = web.post("/api/tailor", json={"job_description": JD})
+        assert response.status_code == 200 and response.json()["role"] is None
+    assert {r["role_match"] for r in web.get("/api/dashboard").json()["resumes"]} == {
+        None
+    }
+
+
+def test_dashboard_counts_every_paid_call_once(web, monkeypatch):
+    assert web.get("/api/dashboard").json() == {"resumes": [], "calls": []}
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(GOOD))
+    made = web.post("/api/tailor", json={"job_description": JD}).json()
+    # Claude answered, so this costs money although there is no resume.
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(GOOD, "max_tokens"))
+    assert web.post("/api/tailor", json={"job_description": JD}).status_code == 502
+    data = web.get("/api/dashboard").json()
+    [resume] = data["resumes"]
+    assert resume["ats"] == made["ats"]["total"] and resume["role_match"] == 83
+    assert sorted(c["purpose"] for c in data["calls"]) == [
+        "scoring",
+        "tailoring",
+        "tailoring",
+    ]
+
+    # A result from before the log: its call is added, with a cost worked out from its tokens.
+    path = main.settings.data_dir / "results" / made["id"] / "result.json"
+    old = json.loads(path.read_text())
+    for new_field in ("role", "scoring", "created"):
+        del old[new_field]
+    old["usage"] = {
+        "input_tokens": 10_000,
+        "cached_tokens": 5_000,
+        "output_tokens": 2_000,
+    }
+    path.write_text(json.dumps(old))
+    (main.settings.data_dir / "usage.jsonl").write_text('{"cut')
+    for _ in range(2):
+        data = web.get("/api/dashboard").json()
+        [call] = data["calls"]
+        assert call["estimated"] and call["cost"] == pytest.approx(0.061)
+        assert call["time"] == pytest.approx(time.time(), abs=60)
+        assert data["resumes"][0]["role_match"] is None
+    old["usage"]["cached_tokens"] = 0  # So the prompt was saved to the cache.
+    path.write_text(json.dumps(old))
+    [call] = web.get("/api/dashboard").json()["calls"]
+    assert call["cost"] == pytest.approx(0.09)
+
+
+def test_prices():
+    million = 1_000_000
+    usage = Usage(
+        model="claude-opus-5-6",
+        input_tokens=3 * million,
+        cached_tokens=million,
+        written_tokens=million,
+        output_tokens=million,
+    )
+    assert prices.cost(usage) == pytest.approx(4 + 5 + 0.20 + 20)
+    usage.model = "claude-haiku-5-5-20260901"
+    assert prices.cost(usage) == pytest.approx(0.10 + 0.125 + 0.01 + 0.50)
+    usage.model = "claude-opus-9"
+    assert prices.cost(usage) is None
+
+
 PASSWORD = "correct horse é"
 
 
@@ -265,7 +363,7 @@ def locked(web, monkeypatch):
 
 def test_nothing_but_the_sign_in_page_opens_without_the_password(locked):
     page = {"accept": "text/html"}
-    for path in ("/", "/docs", "/api/results", "/static/app.js", "/static/index.html"):
+    for path in ("/", "/docs", "/api/results", "/static/app.js", "/api/dashboard"):
         assert locked.get(path).status_code == 401
         assert locked.get(path, headers=page).headers["location"] == "/login"
     assert locked.post("/api/tailor", json={}).status_code == 401
@@ -343,13 +441,24 @@ def test_the_app_does_not_start_online_without_a_password(password):
     assert "secret" not in message and "too short" not in message
 
 
+def test_resumes_saved_before_the_switch_follow_the_rule(web, monkeypatch, java_base):
+    monkeypatch.setattr(writer, "make_client", lambda s: claude(GOOD))
+    old = java_base.model_dump()
+    del old["adds_job_skills"]
+    old["has_job_skills"] = False
+    path = main.settings.data_dir / "base_resumes" / "java.json"
+    path.write_text(json.dumps(old))
+    job = {"job_description": JD + " Kubernetes."}
+    assert web.post("/api/tailor", json=job).json()["on_your_word"] == ["Kubernetes"]
+
+
 def test_the_job_skills_rule_is_set_on_the_page(web, monkeypatch, java_base):
     def is_on(base_id):
         [base] = [b for b in web.get("/api/base-resumes").json() if b["id"] == base_id]
-        return base["has_job_skills"]
+        return base["adds_job_skills"]
 
     path = "/api/base-resumes/java/job-skills"
-    for on in (True, False):
+    for on in (False, True):
         assert web.put(path, json={"on": on}).status_code == 204
         assert is_on("java") is on
     assert Store(main.settings).load_base("java") == java_base
@@ -361,7 +470,7 @@ def test_the_job_skills_rule_is_set_on_the_page(web, monkeypatch, java_base):
 
     monkeypatch.setattr(writer, "read_resume_pdf", read)
     monkeypatch.setattr(writer, "make_client", lambda s: None)
-    for label, box in (("On", {"has_job_skills": "true"}), ("Off", {})):
+    for label, box in (("On", {"adds_job_skills": "true"}), ("Off", {})):
         form = {"label": label, "description": "Any job", **box}
         file = {"file": ("a.pdf", b"%PDF-1.7")}
         added = web.post("/api/base-resumes", data=form, files=file)
@@ -370,11 +479,11 @@ def test_the_job_skills_rule_is_set_on_the_page(web, monkeypatch, java_base):
 
 
 def test_a_base_resume_moves_as_json(web, java_base):
-    java_base.id, java_base.label, java_base.has_job_skills = "../x", "Moved", True
+    java_base.id, java_base.label, java_base.adds_job_skills = "../x", "Moved", True
     file = {"file": ("a.json", java_base.model_dump_json())}
     added = web.post("/api/base-resumes/json", files=file)
     assert added.status_code == 201 and added.json()["id"] == "moved"
-    assert added.json()["has_job_skills"]
+    assert added.json()["adds_job_skills"]
     assert web.post("/api/base-resumes/json", files=file).status_code == 409
     bad = {"file": ("a.json", b'{"name": 1}')}
     assert web.post("/api/base-resumes/json", files=bad).status_code == 400
