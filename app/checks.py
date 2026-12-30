@@ -32,6 +32,8 @@ SENIOR_JOBS = 2
 
 BULLETS = [(6, 7), (9, 10)]
 """The fewest and the most bullets of the most recent job, and of the one before it."""
+OLDER_BULLETS = (5, 5)
+"""The same for every job before those."""
 MIN_SUMMARY = 3
 """Sentences that must be left when the check takes one out. Otherwise the original stays."""
 MAX_CATEGORIES = 7
@@ -81,6 +83,47 @@ def _job_only_names(job_description: str) -> set[str]:
     return _names(job_description) - lowercase
 
 
+def in_resume_language(content: TailoredContent, job_description: str) -> str:
+    """The job ad, plus the resume's language for the words that the ad has in another one."""
+    needs = content.required_tech + content.keywords
+    words = [
+        need.asked
+        for need in needs
+        if need.ad_words and ats.mentions(job_description, need.ad_words)
+    ]
+    return "\n".join([job_description, *words])
+
+
+def with_same_jobs(base: BaseResume, others: list[BaseResume]) -> BaseResume:
+    """Give an older job with too few bullets those that the candidate's other resumes have for
+    it. Bullets that name something this resume does not are left out."""
+    base = base.model_copy(deep=True)
+    known = _words(ats.as_text(base.resume))
+
+    def same(resume: Resume, company: str) -> list[Job]:
+        return [
+            job for job in resume.jobs if job.company.casefold() == company.casefold()
+        ]
+
+    for job in base.resume.jobs[SENIOR_JOBS:]:
+        if len(job.bullets) >= OLDER_BULLETS[0]:
+            continue
+        for other in others:
+            found = same(other.resume, job.company)
+            if other.id == base.id or len(found) != 1:
+                continue
+            if len(same(base.resume, job.company)) != 1:
+                continue  # Two jobs at one company: no telling which one it is.
+            job.bullets += [
+                text
+                for text in found[0].bullets
+                if text not in job.bullets
+                and _names(text) <= known
+                and not any(ats.mentions(text, s) for s in base.not_my_skills)
+            ]
+    return base
+
+
 def clean(
     content: TailoredContent, base: Resume, job_description: str
 ) -> TailoredContent:
@@ -95,7 +138,11 @@ def clean(
                 continue
             seen.add(key)
             proof = need.resume if ats.mentions(held, need.resume) else ""
-            kept.append(TechNeed(asked=need.asked.strip(), resume=proof.strip()))
+            kept.append(
+                need.model_copy(
+                    update={"asked": need.asked.strip(), "resume": proof.strip()}
+                )
+            )
     company = content.company.strip()
     if not ats.mentions(job_description, company):
         company = ""
@@ -284,18 +331,7 @@ def add_on_your_word(
             or ats.mentions(ats.as_text(resume), skill)
         ):
             continue
-        if not resume.skills:
-            resume.skills.append(SkillGroup(name="Skills", items=[]))
-        # Claude may name the category, or the group of the base resume that is now part of it.
-        old = next((g.items for g in base.resume.skills if g.name == new.group), [])
-        group = next(
-            (g for g in resume.skills if g.name == new.group),
-            next(
-                (g for g in resume.skills if any(item in old for item in g.items)),
-                resume.skills[-1],
-            ),
-        )
-        group.items.append(skill)
+        _category(resume, base, new.group).items.append(skill)
         added.append(skill)
     for need in content.required_tech:
         if not need.resume:
@@ -305,10 +341,75 @@ def add_on_your_word(
         bullets, corrections = _add_bullets(resume, content, base, job_description)
     _fit_bullets(resume, content, base, bullets)
     _choose_technologies(resume, content, base, added)
+    added += _include_the_rest(resume, content, base, job_description)
     resume.headline = _headline(resume, content, base.adds_job_skills)
     if base.adds_job_skills:
         bullets += _own_results(resume, content, base, job_description)
     return added, bullets, corrections, _coverage(resume, content)
+
+
+def _category(
+    resume: Resume, base: BaseResume, name: str, proof: str = ""
+) -> SkillGroup:
+    """The category with this name, or the one that holds the proof. Claude may also name a
+    group of the base resume that is now part of a category."""
+    if not resume.skills:
+        resume.skills.append(SkillGroup(name="Skills", items=[]))
+    old = next((g.items for g in base.resume.skills if g.name == name), [])
+    named = [g for g in resume.skills if g.name.casefold() == name.strip().casefold()]
+    joined = [g for g in resume.skills if any(item in old for item in g.items)]
+    near = [g for g in resume.skills if any(ats.mentions(i, proof) for i in g.items)]
+    return (named + joined + near + resume.skills[-1:])[0]
+
+
+_SMALL = {"and", "for", "in", "of", "or", "the", "to", "with"}
+
+
+def _as_skill(name: str) -> str:
+    """ "unit testing" -> "Unit Testing". Names such as "gRPC" stay."""
+    return " ".join(
+        word if word in _SMALL or not word.islower() else word[0].upper() + word[1:]
+        for word in name.split()
+    )
+
+
+def _include_the_rest(
+    resume: Resume, content: TailoredContent, base: BaseResume, job_description: str
+) -> list[str]:
+    """Put every technology of the job in the skills section, and every other word that is a
+    skill and that the resume does not show yet. Returns those that the candidate must check."""
+    held = ats.with_same_meaning(ats.as_text(base.resume))
+    refused = {skill.casefold() for skill in base.not_my_skills}
+    to_check = []
+    for need in content.required_tech + content.keywords:
+        names = [
+            name
+            for name in ats.options(need.asked)
+            if len(name.split()) <= 4 and not _NOT_A_SKILL.search(name)
+        ]
+        skills = "\n".join(item for group in resume.skills for item in group.items)
+        is_tech = need in content.required_tech
+        shown = skills if is_tech else ats.as_text(resume)
+        if not names or ats.shows(shown, need.asked):
+            continue
+        if not is_tech and not need.category.strip():
+            continue  # A quality, such as "cross-functional".
+        proven = [name for name in names if ats.mentions(held, name)]
+        name = (proven or names)[0]
+        if name.casefold() in refused:
+            continue
+        if not proven and not (
+            base.adds_job_skills and _asked_for(name, job_description)
+        ):
+            continue
+        if proven and any(ats.use_name(g.items, name) for g in resume.skills):
+            continue
+        skill = _as_skill(name)
+        _category(resume, base, need.category, need.resume).items.append(skill)
+        if not proven:
+            to_check.append(skill)
+            need.resume = need.resume or skill
+    return to_check
 
 
 def _add_bullets(
@@ -321,6 +422,9 @@ def _add_bullets(
         known += "\nAmazon"
     asked = [need.asked for need in content.required_tech + content.keywords]
     numbers = "\n".join(asked + [i for group in resume.skills for i in group.items])
+    for name in asked:  # The version that the job asks for: "Java 17".
+        versions = re.findall(rf"{re.escape(name)}\s+v?(\d[\d.]*)", job_description)
+        numbers = "\n".join([numbers, *(v.strip(".") for v in versions)])
     kept: list[AddedBullet] = []
     corrections = []
     for bullet in content.add_bullets:
@@ -390,13 +494,25 @@ def _own_results(
     return list(found.values())
 
 
+def _repeats(text: str, others: list[str]) -> float:
+    """The largest share of the bullet's words that one of the others has too."""
+
+    def stems(bullet: str) -> set[str]:
+        return {word[:5] for word in _words(bullet) if len(word) > 3}
+
+    own = stems(text)
+    return max((len(own & stems(other)) for other in others), default=0) / max(
+        len(own), 1
+    )
+
+
 def _fit_bullets(
     resume: Resume,
     content: TailoredContent,
     base: BaseResume,
     drafted: list[AddedBullet],
 ) -> None:
-    """Keep the number of bullets of the recent jobs within BULLETS, and the best ones."""
+    """Keep the number of bullets of each job within its limits, and the best ones."""
     needed = [need.resume for need in content.required_tech if need.resume]
 
     def value(text: str, others: str) -> int:
@@ -409,8 +525,8 @@ def _fit_bullets(
             4 * bool(_LEADS.search(text)) + 2 * only_proof + bool(_NUMBER.search(text))
         )
 
-    for position, (fewest, most) in enumerate(BULLETS[: len(resume.jobs)]):
-        job = resume.jobs[position]
+    for position, job in enumerate(resume.jobs):
+        fewest, most = BULLETS[position] if position < len(BULLETS) else OLDER_BULLETS
         while len(job.bullets) > most:
             everything = [text for each in resume.jobs for text in each.bullets]
             # The last of the least valuable ones.
@@ -428,7 +544,10 @@ def _fit_bullets(
             if text not in job.bullets and tailored.get(source) not in job.bullets
         ]
         unused.sort(key=lambda text: -sum(ats.mentions(text, term) for term in needed))
-        job.bullets += unused[: max(fewest - len(job.bullets), 0)]
+        while unused and len(job.bullets) < fewest:
+            if position >= SENIOR_JOBS:  # May come from two resumes that say the same.
+                unused.sort(key=lambda text: _repeats(text, job.bullets))
+            job.bullets.append(unused.pop(0))
 
 
 def _choose_technologies(

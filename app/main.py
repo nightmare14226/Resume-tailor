@@ -274,18 +274,20 @@ async def tailor(request: TailorRequest) -> Result:
             request.job_description, list(bases.values()), settings
         )
 
-    base = bases[selection.base_resume_id]
+    original = bases[selection.base_resume_id]
+    base = checks.with_same_jobs(original, list(bases.values()))
     content, usage = await writer.tailor(
         base, request.job_description, client, settings
     )
-    content = checks.clean(content, base.resume, request.job_description)
+    job = checks.in_resume_language(content, request.job_description)
+    content = checks.clean(content, base.resume, job)
     resume, corrections, _ = checks.build_resume(
-        base.resume, content, request.job_description, base.adds_job_skills
+        base.resume, content, job, base.adds_job_skills
     )
     skills_kept = _count_skills(resume) / max(_count_skills(base.resume), 1)
     proven = resume.model_copy(deep=True)
     added, added_bullets, rejected, coverage = checks.add_on_your_word(
-        resume, content, base, request.job_description
+        resume, content, base, job
     )
     wanted = (content.job_title, content.required_tech, content.keywords)
     (document, pages), (role, scoring) = await asyncio.gather(
@@ -299,13 +301,14 @@ async def tailor(request: TailorRequest) -> Result:
         gaps=content.gaps,
         corrections=corrections + rejected,
         coverage=coverage,
-        ats_before=ats.score(base.resume, *wanted),
+        ats_before=ats.score(original.resume, *wanted),
         ats=ats.score(resume, *wanted),
         skills_kept=skills_kept,
         on_your_word=added,
         added_bullets=added_bullets,
         job_title=content.job_title,
         company=content.company,
+        ad_language=content.ad_language.strip(),
         required_tech=content.required_tech,
         keywords=content.keywords,
         usage=usage,

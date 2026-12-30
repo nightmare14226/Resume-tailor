@@ -84,6 +84,10 @@ class TailoredBullet(BaseModel):
 class TechNeed(BaseModel):
     asked: str
     resume: str
+    category: str = ""
+    """The skill category where it fits, or empty when it is not a skill."""
+    ad_words: str = ""
+    """The ad's own words, when it is in another language than the resume."""
 
 
 class AddedSkill(BaseModel):
@@ -127,15 +131,17 @@ class AddedBullet(DraftBullet):
 
 
 class TailoredContent(BaseModel):
+    ad_language: str = ""
+    """Empty when the ad is in the language of the resume."""
     job_title: str
     role_name: str
     """The role in a few words, for the headline when the title is only "Software Engineer"."""
     company: str
+    skill_categories: list[SkillCategory]
     required_tech: list[TechNeed]
     main_tech: list[str]
     """For the headline."""
     keywords: list[TechNeed]
-    skill_categories: list[SkillCategory]
     drop_skills: list[str]
     add_skills: list[AddedSkill]
     skill_jobs: list[JobSkills]
@@ -276,6 +282,8 @@ class Result(BaseModel):
     job_title: str = ""
     company: str = ""
     """The employer, or empty when the job ad does not name it."""
+    ad_language: str = ""
+    """Such as "Portuguese", or empty when the ad is in the language of the resume."""
     required_tech: list[TechNeed] = []
     keywords: list[TechNeed] = []
     usage: Usage

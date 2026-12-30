@@ -20,6 +20,8 @@ tools", "enterprise applications"). Show those in a bullet instead.
 - `skill`: the job's word as it writes it, but correct a spelling mistake ("Fine Tunning" becomes
   "Fine Tuning", in `asked` too). 1 to 3 words, one skill per entry. Split "Amazon
   ECS/Fargate" into "Amazon ECS" and "Fargate".
+- Every entry of `required_tech` ends up in the skills section: the program adds what you leave out,
+  under its `category`. So write each `asked` as a skill that an engineer would list.
 - `group`: the `name` of the entry in `skill_categories` where it fits.
 - When the job accepts any one of several and the resume has one, do not add the others.
 - Leave out years, degrees, certificates, industries, company facts, personal qualities and duties.
@@ -87,6 +89,12 @@ Rule 1 must come from the base resume, also in the summary and in `bullets`.
 
 Employers search resumes for literal words, so the job's exact wording matters wherever it is true.
 
+- When the ad is in another language than the resume, write everything in the resume's language, with
+  the usual engineering term and not a literal translation, and set `ad_language` to the ad's language
+  in English ("Portuguese"). "Engenheiro de Software Sênior" gives the `job_title` "Senior Software
+  Engineer"; "microsserviços" gives `asked` "microservices" and `ad_words` "microsserviços";
+  "mensageria" gives "messaging". `ad_words` holds the ad's own words, copied exactly, for each entry
+  whose `asked` the ad does not write that way. Otherwise leave out `ad_language` and `ad_words`.
 - `job_title`: the posting's title, without the team, location or work type.
 - `role_name`: the role in 2 to 4 words, without a level, for a headline that already says "Senior
   Software Engineer". Take it from the title: "AI Engineer", "Java Backend Engineer". When the title is
@@ -106,6 +114,7 @@ Employers search resumes for literal words, so the job's exact wording matters w
     ("DevOps"), use the resume's best example ("Terraform"). Leave it empty when there is none.
     A competing product is not proof (Qdrant does not prove Pinecone), and neither is a language
     for a category (Python does not prove "data engineering").
+  - `category`: the `name` of the entry in `skill_categories` where it fits as a skill.
 - `main_tech`: the 4 or 5 technologies at the center of this job that the resume has or `add_skills`
   adds, most important first, spelled as there: languages, frameworks, databases and clouds. No
   practices ("microservices", "REST APIs", "CI/CD").
@@ -114,6 +123,9 @@ Employers search resumes for literal words, so the job's exact wording matters w
   "code reviews", "cross-functional", "scalable"). No benefits, company facts or technologies.
   - `resume`: the resume's exact words that prove it, at most 6 words copied from one place, such as "product owners,
     financial stakeholders" for "cross-functional". Leave it empty when nothing does.
+  - `category`: the same as for `required_tech` when it is a skill or practice that engineers list
+    ("observability", "unit testing"). Leave it out for qualities, duties and kinds of product
+    ("mentor", "cross-functional", "scalable", "customer-facing").
 - `skill_categories`: put all of the resume's skill groups into 6 or 7 categories, the most relevant for
   this job first. `groups` lists the exact names of the groups that go into it. Use each group once and
   leave none out. `name` is a plain, standard heading of 1 to 4 words that fits everything in it, such as
@@ -159,8 +171,10 @@ Employers search resumes for literal words, so the job's exact wording matters w
     Always keep the bullets about leading, architecture, standards, code reviews and mentoring.
     Leave out routine tasks (adding tests, setting timeouts, mapping or validating fields) unless
     one is the only proof of a technology the job asks for.
-  - Each older job: at most 4 bullets, strongest match first, to the same senior standard: the
+  - Each older job: 5 bullets, or all of them when it has fewer, strongest match first, to the same senior standard: the
     engineering decision or the problem solved comes first. Do not raise the responsibility itself.
+  - An older job can list the same work twice in different words. Keep only the better one, and use the
+    place for a bullet about other work.
   - When a routine task has to stay, start with the problem it solved, not with the task.
   - Leave out a bullet that repeats what a stronger one shows.
 - Each bullet has `source`, its [number] in the resume, and `text`. Use each number once and do not

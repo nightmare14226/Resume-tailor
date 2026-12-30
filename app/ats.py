@@ -32,6 +32,15 @@ SAME_AS = {
     "infrastructure as code": ["Terraform", "Pulumi", "CloudFormation"],
 }
 
+_NOT_ONLY_A_NAME = {
+    "JVM",
+    "Spring Framework",
+    "continuous integration",
+    "large language models",
+    "infrastructure as code",
+}
+"""Words in SAME_AS that say something else than another name of the skill."""
+
 # The job's word -> skills that are examples of it.
 EXAMPLES_OF = {
     "DevOps": [
@@ -138,6 +147,23 @@ def with_same_meaning(text: str) -> str:
         if any(mentions(text, skill) for skill in skills)
     ]
     return "\n".join([text, *words])
+
+
+def use_name(items: list[str], name: str) -> bool:
+    """Write a skill the way the job does: "PostgreSQL (Postgres)", "RESTful APIs".
+
+    False when the name is not just another name of one of the skills.
+    """
+    for word, skills in SAME_AS.items():
+        if word in _NOT_ONLY_A_NAME or not mentions(name, word):
+            continue
+        for number, item in enumerate(items):
+            if any(item.casefold() == skill.casefold() for skill in skills):
+                start = re.split(r"[\s.]", item)[0]
+                longer = name.casefold().startswith(start.casefold())
+                items[number] = name if longer else f"{item} ({name})"
+                return True
+    return False
 
 
 def supports(text: str, phrase: str) -> bool:

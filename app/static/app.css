@@ -213,3 +213,4 @@ dialog p { margin: 8px 0 20px; }
   .top nav a { padding-inline: 8px; font-size: .9375rem; white-space: nowrap; }
 }
 @media (prefers-reduced-motion: reduce) { .busy::after { width: 100%; animation: none; opacity: .5; } }
+.review .small + .notice { margin-top: 12px; }

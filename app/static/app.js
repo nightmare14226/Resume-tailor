@@ -303,6 +303,7 @@ function showResult(result) {
       el("p", { className: "total" }, el("b", {}, String(ats.total)), el("span", { className: "soft" }, `of 100, was ${before.total}`)),
       meter(before.total, ats.total),
       el("p", { className: "soft small" }, "An estimate of how many of the job's words are on the resume. It does not say how well the job fits you."),
+      result.ad_language && el("p", { className: "notice" }, `This job ad is in ${result.ad_language} and your resume is not, so the score compares translated words. An employer who searches in ${result.ad_language} finds fewer of them.`),
       facts([["Keywords found", `${ats.keyword_match}%`], ["Technologies covered", `${shown} of ${coverage.length}`], ["Job title in the headline", ats.title_match ? "Yes" : "No"]])),
     addedBullets(result),
     ownResults(result),

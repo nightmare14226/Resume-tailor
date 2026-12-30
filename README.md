@@ -65,12 +65,16 @@ The numbers are at the top of `app/checks.py`.
 |---|---|
 | Most recent job | 6 or 7 bullets |
 | The job before it | 9 or 10 bullets |
-| Older jobs | At most 4 or so, chosen by Claude |
-| Skills | At most 7 categories, joined from the groups of the base resume, in its own words |
+| Older jobs | 5 bullets each |
+| Skills | At most 7 categories, joined from the groups of the base resume. Every technology of the job ad is in one of them. |
 | Technologies of a job | At most 15, those the job ad asks for and the bullets name first. Fewer when the base resume names fewer. |
 | Summary | A general professional profile of 3 to 4 sentences without metrics. Years of experience may stay. |
 
-A recent job has fewer bullets when the base resume does not have enough, or after you remove drafted ones.
+A job has fewer bullets when there are not enough, or after you remove drafted ones. When an older job has fewer than 5 in the chosen base resume, the app also uses the bullets that your other base resumes have for the same company, unless they name something the chosen resume does not.
+
+## Job ads in another language
+
+The resume stays in its own language. The job's words are translated before they are compared, and the page says so next to the score: an employer who searches in the language of the ad finds fewer of them.
 
 ## Headline
 

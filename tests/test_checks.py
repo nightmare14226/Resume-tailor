@@ -1,7 +1,16 @@
 import pytest
 
-from app.checks import _asked_for, add_on_your_word, build_resume, clean
+from app import ats
+from app.checks import (
+    _asked_for,
+    add_on_your_word,
+    build_resume,
+    clean,
+    in_resume_language,
+    with_same_jobs,
+)
 from app.models import (
+    DraftBullet,
     SkillCategory,
     SkillGroup,
     TailoredBullet,
@@ -323,3 +332,120 @@ def test_each_job_shows_its_main_technologies_only(python_base):
     shown = resume.jobs[0].tech.split(", ")
     assert shown == [*names[:13], "Tool18", "Tool19"]
     assert resume.jobs[1].tech == "Python"  # From its bullets, and no practices.
+
+
+def _tailored(base, answer, job):
+    job = in_resume_language(answer, job)
+    answer = clean(answer, base.resume, job)
+    resume, _, _ = build_resume(base.resume, answer, job, base.adds_job_skills)
+    added, *_ = add_on_your_word(resume, answer, base, job)
+    return resume, added, answer
+
+
+def _skills(resume):
+    return [item for group in resume.skills for item in group.items]
+
+
+def test_every_technology_of_the_job_reaches_the_skills(python_base):
+    answer = content([], categories=[("Backend", ["Languages"]), ("Data", ["Tools"])])
+    answer.required_tech = [
+        TechNeed(asked="Postgres", resume="PostgreSQL", category="Data"),
+        TechNeed(asked="RAG", resume="RAG", category="Backend"),
+        TechNeed(asked="Kafka", resume="", category="Data"),
+        TechNeed(asked="Rust", resume="", category="Data"),  # Not in the ad.
+    ]
+    answer.keywords = [
+        TechNeed(asked="unit testing", resume="", category="Data"),
+        TechNeed(asked="mentor", resume=""),
+    ]
+    job = "Postgres, RAG, Kafka and unit testing. You mentor others."
+    resume, added, _ = _tailored(python_base, answer, job)
+    assert "PostgreSQL (Postgres)" in _skills(resume)
+    assert "RAG" in resume.skills[0].items
+    assert {"Kafka", "Unit Testing"} <= set(resume.skills[1].items)
+    assert added == [
+        "Kafka",
+        "Unit Testing",
+    ]  # RAG and Postgres are the candidate's own.
+    assert not {"Rust", "Mentor"} & set(_skills(resume))
+
+
+def test_nothing_unproven_is_added_without_the_candidates_word(python_base):
+    python_base.adds_job_skills = False
+    python_base.not_my_skills = ["RAG"]
+    answer = content([])
+    answer.required_tech = [
+        TechNeed(asked=name, resume="", category="Tools") for name in ("Kafka", "RAG")
+    ]
+    resume, added, _ = _tailored(python_base, answer, "Kafka and RAG.")
+    assert added == [] and _skills(resume) == _skills(python_base.resume)
+
+
+def test_an_ad_in_another_language_is_compared_in_the_resumes_own(python_base):
+    answer = content([])
+    answer.job_title = "Senior Software Engineer"
+    answer.required_tech = [
+        TechNeed(asked="messaging", resume="", category="Tools", ad_words="mensageria"),
+        TechNeed(asked="Rust", resume="", category="Tools", ad_words="ferrugem"),
+    ]
+    answer.keywords = [
+        TechNeed(asked="internal tools", resume="", ad_words="ferramentas internas")
+    ]
+    job = "Engenheiro de Software Sênior: mensageria e ferramentas internas."
+    resume, added, answer = _tailored(python_base, answer, job)
+    assert added == ["Messaging"]  # The ad does not say "ferrugem".
+    assert [need.asked for need in answer.keywords] == ["internal tools"]
+    score = ats.score(
+        resume, answer.job_title, answer.required_tech[:1], answer.keywords
+    )
+    assert score.total == 100
+
+
+def test_the_version_that_the_job_asks_for_is_not_an_invented_number(java_base):
+    answer = content([], needs=["Java"])
+    answer.add_bullets = [
+        DraftBullet(job=1, text=f"Built services in Java {v}.", result="")
+        for v in (17, 21)
+    ]
+    resume, _, _ = _tailored(java_base, answer, "You know Java 17+ and Spring Boot.")
+    assert "Built services in Java 17." in resume.jobs[0].bullets
+    assert "Built services in Java 21." not in resume.jobs[0].bullets
+
+
+def _with_old_job(base, bullets):
+    old = base.resume.jobs[1].model_copy(
+        update={"id": 3, "company": "Fabrikam", "bullets": bullets}
+    )
+    base.resume.jobs.append(old)
+
+
+def test_older_jobs_have_five_bullets(python_base):
+    own = [f"Built internal tool {letter} for the team." for letter in "ABCDEFG"]
+    _with_old_job(python_base, own)
+    for kept in (range(7), range(2)):  # Claude keeps too many, and too few.
+        answer = content([(3 + number, "") for number in kept])
+        resume, _, _ = _tailored(python_base, answer, JD)
+        assert len(resume.jobs[2].bullets) == 5
+        assert set(resume.jobs[2].bullets) <= set(own)
+
+
+def test_an_older_job_borrows_from_the_other_resume(python_base, java_base):
+    _with_old_job(java_base, ["Built reports."])
+    _with_old_job(python_base, ["Built reports.", "Wrote tests.", "Used Django."])
+    full = with_same_jobs(java_base, [java_base, python_base])
+    # This resume does not name Django, and the recent jobs stay as they are.
+    assert full.resume.jobs[2].bullets == ["Built reports.", "Wrote tests."]
+    assert full.resume.jobs[:2] == java_base.resume.jobs[:2]
+    assert java_base.resume.jobs[2].bullets == ["Built reports."]
+
+
+def test_an_older_job_is_not_filled_with_the_same_work_twice(python_base):
+    own = [
+        "Defined integrity constraints and indexes in PostgreSQL for customer records.",
+        "Contributed to PostgreSQL indexes and integrity constraints for customers.",
+        "Refactored duplicated logic in shared interface components.",
+        *(f"Wrote {what}." for what in ("release notes", "deploy scripts", "reports")),
+    ]
+    _with_old_job(python_base, own)
+    resume, _, _ = _tailored(python_base, content([(3, "")]), JD)
+    assert len(resume.jobs[2].bullets) == 5 and own[1] not in resume.jobs[2].bullets
